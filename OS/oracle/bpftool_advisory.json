@@ -91679,6 +91679,318 @@
                     }
                 ]
             },
+            "CVE-2026-143407": {
+                "cve_id": "CVE-2026-143407",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ncrypto: qat - fix use of destroyed vf2pf_lock on VF restart\n\nadf_dev_stop_async() sends the RESTARTING_COMPLETE message after\nadf_dev_down() has returned, but adf_dev_down() already destroyed the\nlock that message takes.\n\nBoth run in sequence in the same worker, so every PF restart locks a\ndestroyed mutex. With CONFIG_DEBUG_MUTEXES on a dh895xcc with 32 host-bound\nVFs this trips on the first PF reset:\n\n  DEBUG_LOCKS_WARN_ON(lock->magic != lock)\n  WARNING: kernel/locking/mutex.c:159 at mutex_lock+0x171/0x1c0\n  Workqueue: adf_vf_stop_wq adf_dev_stop_async [intel_qat]\n  Call Trace:\n   adf_gen2_pfvf_send+0x210/0x530 [intel_qat]\n   adf_vf2pf_notify_restart_complete+0x55/0x80 [intel_qat]\n   adf_dev_stop_async+0xdb/0x140 [intel_qat]\n\nThe notification cannot move before adf_dev_down(): the PF waits for it\nbefore its own reset and the VF must tear down its rings first.\n\nvf2pf_lock protects the VF2PF CSR and is unrelated to the PF2VF bottom half\nit is initialised alongside. Tie its lifetime to the accel device, next to\nstate_lock in adf_devmgr_add_dev()/adf_devmgr_rm_dev(), so it stays valid\nfor messages sent outside the device up/down cycle. It is only touched for\nVFs, which set is_vf before adf_devmgr_add_dev() and keep it set until\nadf_devmgr_rm_dev().",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ]
+            },
+            "CVE-2026-143408": {
+                "cve_id": "CVE-2026-143408",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ncrypto: qat - initialise state_lock on every path in adf_devmgr_add_dev()\n\nstate_lock is initialised at the end of adf_devmgr_add_dev(), but the VF\non host path whose id mapping already exists returns earlier via\n'goto unlock'. That mapping outlives the VF, so this path is taken every\ntime a VF is recreated on a BDF that already hosted one, e.g.:\n\n\techo 0 > sriov_numvfs\n\techo 32 > sriov_numvfs\n\naccel_dev is freshly allocated on each probe, so state_lock is left zeroed\nand adf_dev_up() takes an uninitialised mutex. With CONFIG_DEBUG_MUTEXES\nthis is reported on a dh895xcc with 32 host-bound VFs:\n\n  DEBUG_LOCKS_WARN_ON(lock->magic != lock)\n  WARNING: kernel/locking/mutex.c:159 at mutex_lock+0x171/0x1c0\n  Call Trace:\n   adf_dev_up+0x27/0xe0 [intel_qat]\n   adf_probe+0x700/0xa80 [qat_dh895xccvf]\n   local_pci_probe+0xd5/0x190\n\nThe same happens on teardown when adf_dev_down() locks it again.\n\nInitialise the lock next to the other per-device state, before the tables\nare updated, so it is done on every path.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ]
+            },
+            "CVE-2026-143410": {
+                "cve_id": "CVE-2026-143410",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nfbdev: ssd1307fb: check for fb_deferred_io_init() error\n\nfb_deferred_io_init() allocates deferred I/O state, populating\ninfo->fbdefio_state, or leaving it NULL if an error occurs.\n\nCurrently ssd1307fb_probe() ignores its return value.\n\nTherefore if an error arises in fb_deferred_io_init() (for instance, due\nto an allocation failure) info->fbdefio_state is left NULL.\n\nWhen the file is subsequently opened, fb_open() will dereference a NULL\npointer (calling fb_deferred_io_open()).\n\nFix this by checking for the error.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ]
+            },
+            "CVE-2026-143411": {
+                "cve_id": "CVE-2026-143411",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nplatform/x86/amd/pmf: Validate the APTS state index\n\nThe static slider APTS state index is supplied by the BIOS as an 8-bit\nvalue, but apts_config_store contains only APTS_MAX_STATES entries. An\ninvalid firmware value can therefore cause amd_pmf_update_slider_v2() to\nread beyond the end of the array.\n\nValidate the selected index before applying the slider values and return\nan error when it is out of range.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ]
+            },
+            "CVE-2026-143415": {
+                "cve_id": "CVE-2026-143415",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ngenirq/kexec: Do not take the bus lock of an interrupt chip on the crash path\n\nmachine_kexec_mask_interrupts() calls irq_set_irqchip_state() for every\nstarted interrupt. That function takes the bus lock of the chip and\ndesc->lock, and syncs the chip when it drops them. On the crash path\ninterrupts are off and the other CPUs are stopped, so a chip whose bus\ntransfer is completed by an interrupt never returns from the sync.\n\nOn RK3399 boards with an RK808 PMIC the RTC alarm interrupt belongs to\nthe regmap-irq chip of the RK808, which sits on I2C. rk808_irq_chip sets\ninit_ack_masked, so regmap_irq_sync_unlock() writes the ack register on\nevery unlock, and the I2C controller needs its own interrupt to finish\nthe transfer. A panic with a crash kernel loaded prints\n\n  SMP: stopping secondary CPUs\n\nand then nothing until the watchdog resets the board.\n\nmachine_kexec_mask_interrupts() takes neither lock for the other\noperations on the descriptor. Move the search for the chip that\nimplements irq_set_irqchip_state() into __irq_set_irqchip_state(), which\ntakes no locks, and call it from machine_kexec_mask_interrupts().",
+                "severity": "LOW",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ]
+            },
+            "CVE-2026-143420": {
+                "cve_id": "CVE-2026-143420",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\niommu/arm-smmu-v3-iommufd: Reject unsupported bits in invalidation commands\n\nThe arm_vsmmu_cache_invalidate() op hands a guest's invalidation commands\nto the trusted main command queue after enforcing only the VMID or the SID,\nand passes the rest of the command through to the queue unchanged.\n\nThat lets a guest set bits the host never meant to forward: a reserved or\nundefined bit makes a command malformed; per the Arm SMMUv3 specification,\nin its section 4.1.3 \"Command errors\", a CERROR_ILL is raised, among other\ncases, when:\n\n  A valid command opcode is used and a Reserved or undefined field is\n  optionally detected as non-zero, which results in the command being\n  treated as malformed.\n\nRestrict each opcode to the fields that the driver supports and reject the\ncommand with -EIO if it sets any other bit, before the command reaches the\nqueue. This stops the host from forwarding any bit whose meaning it does\nnot control. Document this contract in the uAPI header, so user space must\ntake the responsibility to forward valid commands only.\n\nSome fields and whole opcodes are legal only on an SMMU that implements\nthe matching feature, so accept them conditionally:\n\n - NUM, SCALE, TG and TTL need FEAT_RANGE_INV.\n - SCALE bit 25, for values above 31, and TTL == 0b01 with a 16KB TG\n   need SMMU_IDR5.DS, gated on ARM_SMMU_FEAT_DS so that a VMM exposing\n   DS from the reported IDR5 register keeps working.\n - ASID is limited to asid_bits, since its upper 8 bits are RES0 on an\n   SMMU that only supports 8-bit ASIDs.\n - ATC_INV needs FEAT_ATS. Per the specification's section 4.5 \"ATS and\n   PRI\", CMD_ATC_INV is ILLEGAL when:\n\n     SMMU_IDR0.ATS == 0 and this command is issued on a Non-secure or\n     Secure Command queue.\n\n - SSV, SSID and Global need a non-zero ssid_bits. Without it, setting\n   them is not illegal but CONSTRAINED UNPREDICTABLE, which a guest\n   should not be able to provoke. Global also takes effect only when\n   SSV == 1, broadening the invalidation from the one SSID to all the\n   PASIDs of the single device that the SID field addresses.\n\nSome values inside the accepted fields are Reserved too:\n\n - NUM == 0, SCALE == 0 and TTL == 0 together are a Reserved combination\n   and cause a CERROR_ILL.\n - NUM, SCALE and TTL turn RES0 when TG == 0.\n - An ATC_INV Size above 52, the invalidate-all span, is permitted to\n   raise a CERROR_ILL.\n\nReject these Reserved values the same way. In contrast, an out-of-range\naddress or ID value is defined as CONSTRAINED UNPREDICTABLE that would\nbe scoped to the guest itself, so it does not deserve a check.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ]
+            },
+            "CVE-2026-143423": {
+                "cve_id": "CVE-2026-143423",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\narm64: sdei: Run the event handler on the kernel vectors\n\nWith KPTI, VBAR_EL1 holds the trampoline vectors from the return to EL0\nuntil the next exception from EL0 maps the kernel and installs the\nkernel vectors. The trampoline vectors only handle exceptions from EL0;\ntheir current-EL half is zero-filled.\n\nAn SDEI event is dispatched regardless of PSTATE.DAIF, so it lands there\nwhenever the CPU is in user space. The SDEI entry trampoline maps the\nkernel but leaves VBAR_EL1 alone. An exception taken by the handler then\nexecutes the zeros, takes an undefined instruction exception to the same\nvector, and loops there forever. The event never completes and the CPU\nis lost; RCU stall reports are the first sign of it.\n\nRAS notifications land in user space whenever a task consumes the\nerror, and NMI backtraces land wherever the CPU happens to be. The GHES\nhandler takes no exception on its own, but any exception in the handler\npath does it: a WARN, a kprobe hit, or a fault fixed up by a _nofault()\naccessor.\n\nInstall the kernel vectors in __sdei_handler() when VBAR_EL1 holds the\ntrampoline vectors, and restore it before returning to firmware. The\nswitch covers irqentry_nmi_enter() and irqentry_nmi_exit() too, as Usama\nArif pointed out: their tracepoints and context tracking WARNs can take\nan exception as well.\n\nThe IRQ-like resume into user space must still go through the\ntrampoline to map the kernel. do_sdei_event() takes the interrupted\nVBAR_EL1 and keeps basing the resume address on it.\n\n[catalin.marinas@arm.com: use raw_cpu_read() for this_cpu_vector]",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ]
+            },
+            "CVE-2026-143424": {
+                "cve_id": "CVE-2026-143424",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ncan: isotp: check the frame type, not just the length\n\nisotp_rcv() separates Classic CAN from CAN FD by skb->len alone:\n\n\tif (skb->len != so->ll.mtu)\n\t\treturn;\n\n\tcf = (struct canfd_frame *)skb->data;\n\nA CAN XL frame with cxl->len 4 is CAN_MTU bytes, so it passes, and is then\nread as a canfd_frame whose len comes out of canxl_frame.flags: at least\n0x80.\n\nOf the paths that follow, only the flow control one uses that length\nwithout bounding it first, so check_pad() walks to 255 over a 16-byte\nframe and the caller reports EBADMSG on an unrelated socket.\n\nbcm_rx_handler(), j1939_can_recv(), can_can_gw_rcv() and raw_rcv() check\nthe frame type here, and can_dropped_invalid_skb() switches on\nskb->protocol on the transmit side. isotp_rcv() is the gap.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ]
+            },
+            "CVE-2026-143426": {
+                "cve_id": "CVE-2026-143426",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nvringh: reject empty / undersized indirect descriptor tables\n\nmove_to_indirect() validates an indirect descriptor table only with\n\"len % sizeof(struct vring_desc)\".  A descriptor flagged\nVRING_DESC_F_INDIRECT with len == 0 passes that test, so *desc_max is\nset to 0 while *descs points at the empty table.  __vringh_iov() then\ncopies one struct vring_desc from descs[0] -- 16 bytes past the end of\nthe table -- before the \"indirect_count > desc_max\" loop detection\naborts the walk.  The over-read value is discarded when the walk aborts\nand is never used to map anything, but the access itself is out of\nbounds.\n\nReject any len smaller than one descriptor, alongside the existing\nstride check, so an empty table is refused with -EINVAL and no\ndescriptor is ever fetched from it.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ]
+            },
+            "CVE-2026-143430": {
+                "cve_id": "CVE-2026-143430",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nassoc_array: don't lose objects when a root shortcut is split at level 4\n\nassoc_array_insert_mid_shortcut() takes level, the level of the node\nholding the shortcut as assoc_array_walk() reports it, and adds\nASSOC_ARRAY_LEVEL_STEP to get the level of a node in that shortcut's\nplace.  If the new key first differs from the shortcut no further in\nthan that, no shortcut is made in front of the split, and new_n0 takes\nthe old shortcut's place directly.\n\nA shortcut at the root is held by no node.  assoc_array_walk() reports\nlevel 0 for it, and whatever takes its place is the root, which is read\nat level 0.  So when the new key first differs from a root shortcut in\nbits 4-7, diff is 4, no shortcut is made in front, and new_n0, whose\nslots are indexed by bits 4-7, becomes the root and is indexed by bits\n0-3.  Objects already in the array can no longer be found, and the new\none lands in a slot its key does not select.\n\nEighteen keys are enough: seventeen that agree on bits 0-7 make the root\na shortcut, and one that agrees with them on bits 0-3 only splits it.\nThree of the eighteen objects can then not be found, and inserting one\nof those keys again adds a second object instead of replacing it.\n\nOnly add the step for a shortcut that hangs from a node.  A root\nshortcut split at level 4 then gets a shortcut in front of the split\nthat ends at level 4, as assoc_array_insert_into_terminal_node() already\nmakes when the leaves of a full root node first differ there.\n\nFound by a userspace test that builds a shortcut ending at every level\nand splits it at every level inside it, from the root and from a node:\nevery split of a root shortcut at level 4 failed, and nothing else did.",
+                "severity": "LOW",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ]
+            },
+            "CVE-2026-143432": {
+                "cve_id": "CVE-2026-143432",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\npppoe: drop discovery frames with no MAC header\n\nCommit 8540827ebac6 (\"pppoe: fix reception of frames with no mac\nheader\") drops PPPoE session frames with no MAC header to avoid reading\nuninitialized memory.\n\nApply the same to PPPoE discovery frames, as both functions read\neth_hdr(skb)->h_source.\n\nFound by LLM static analysis, and reproduced using the same TUN\ninjection as described in the mentioned commit.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ]
+            },
+            "CVE-2026-143433": {
+                "cve_id": "CVE-2026-143433",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nibmveth: wait for the RX poll to return before freeing the RX queue\n\nnapi_disable() returns once ibmveth_poll() has called\nnapi_complete_done(), but the poll is not finished: it then re-enables\nthe interrupt and calls ibmveth_rxq_pending_buffer(), which reads the\nRX queue. ibmveth_close() can free that queue in the meantime, and the\nlate enable can leave the interrupt unmasked after close() masked it.\nThe request_irq() failure path in ibmveth_open() frees the same memory\nafter napi_disable() too.\n\nCall synchronize_net() after napi_disable() on both paths. Every\ncaller of ibmveth_poll() runs it with bottom halves or interrupts\ndisabled, so this waits for the poll to return.\n\nFound in review of the ibmveth multi-queue RX series and confirmed by\ncode inspection; also raised by the Sashiko review of the first version\nof this series. The race was not reproduced. Tested on a POWER10 LPAR\nunder an incoming ping flood with 30 rapid link down/up cycles and 30\nrapid MTU cycles (1500 <-> 9000); ran cleanly with no warnings or\nfaults. No kernel selftests cover ibmveth.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ]
+            },
+            "CVE-2026-143435": {
+                "cve_id": "CVE-2026-143435",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nALSA: pcm: Protect channel-map reads against runtime detach\n\nChannel-map controls remain accessible between PCM opens. In-tree HDA\ncode publishes the generic controls through add_std_chmaps(), so a\nSNDRV_CTL_IOCTL_ELEM_READ can overlap the final close of the same PCM\nsubstream.\n\npcm_chmap_ctl_get() checks substream->runtime and later reads its channel\ncount. Final close clears and frees that runtime under pcm->open_mutex,\nwhile the control callback holds only controls_rwsem:\n\n  Control GET                         Final PCM close\n  -----------                         ---------------\n  snd_ctl_elem_read()\n    down_read(controls_rwsem)\n    pcm_chmap_ctl_get()\n      check substream->runtime\n                                      lock(pcm->open_mutex)\n                                      snd_pcm_release_substream()\n                                        snd_pcm_detach_substream()\n                                          substream->runtime = NULL\n                                          kfree(runtime)\n                                      unlock(pcm->open_mutex)\n      substream->runtime->channels\n        NULL or freed-pointer access\n    up_read(controls_rwsem)\n\nReloading the cleared field can fault through NULL, while retaining the\nold pointer can access freed storage. controls_rwsem keeps the control\nalive, but does not serialize the matching PCM close.\n\nCopy the channel count under open_mutex and use that scalar for the map\nlookup. Use trylock with -EBUSY because snd_pcm_dev_disconnect() takes\nopen_mutex before removing controls under controls_rwsem; blocking in\nthe reverse order from GET could deadlock.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ]
+            },
+            "CVE-2026-143436": {
+                "cve_id": "CVE-2026-143436",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nnetfilter: conntrack: fix unlikely UaF in gc worker\n\nWhen early-drop scan is enabled, gc_worker() reads tmp->ct_net, resolves\ncnet with nf_ct_pernet(), and reads cnet->count with RCU read lock held but\nbefore acquiring a reference to tmp.\n\nIts unlikely but possible that the worker gets preempted before reading\ncnet->count while nf_conntrack_cleanup_net_list manages to unlink all\nconntracks and returns in the mean time.\nThis allows for the pernet memory to get free'd.\n\nOn resume, use after free would occur when the worker reads cnet->count.\n\nThis can be solved either via another synchronize_rcu() in\nnf_conntrack_cleanup_net_list or via cheaper flush_work().  If work\nwasn't running no race can happen as next call cannot observe\nalready-unlinked conntrack objects.\n\nThis is an LLM finding with no reproducer, but it appears to be correct.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ]
+            },
+            "CVE-2026-143439": {
+                "cve_id": "CVE-2026-143439",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nwifi: mac80211: init radiotap iter after length checks\n\nThe radiotap iterator initialization will already parse\nthe presence bitmaps, so it accesses a good part of the\nheader. This might not be present in the linear part of\nthe SKB, we haven't checked it at this point. Check the\nlengths first.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ]
+            },
+            "CVE-2026-143444": {
+                "cve_id": "CVE-2026-143444",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nSUNRPC: reject a client-side TLS alert record that is not two octets\n\ntls_alert_recv() reads two octets from the kvec it is handed and does\nnot check the length (net/handshake/alert.c). xs_sock_process_cmsg()\ncalls it for any alert record, and the alert[] buffer that\nxs_sock_recv_cmsg() supplies carries no initializer. A one-octet alert\nbody leaves the description read from uninitialized stack and reported\nthrough trace_tls_alert_recv().\n\nThe peer controls that length. Neither tls_rx_msg_size() nor\ntls_rx_one_record() enforces the two-octet Alert payload. A TLS 1.3\nrecord carrying only the inner content-type octet decrypts to a\nzero-length payload. RFC 8446 Section 5.1 requires a record with an\nAlert type to carry exactly one message, so any other length is\nmalformed. RFC 9289 Section 5 bars RPC-with-TLS from negotiating a\nversion below TLS 1.3, so no other alert framing applies.\n\nRequire exactly two octets before parsing and return -EACCES\notherwise. xs_stream_data_receive() already treats -EACCES as a fatal\nalert and reports it to the pending tasks. Gate the path on a control\nmessage rather than a positive count so that a zero-length record\nreaches the check.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ]
+            },
+            "CVE-2026-143446": {
+                "cve_id": "CVE-2026-143446",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nscsi: scsi_debug: Take the zone metadata lock before the data lock\n\nresp_comp_write() takes the data lock and then the zone metadata lock,\nwhile every other command that takes both takes the metadata lock first and\nreaches the data lock through do_device_access(). A COMPARE AND WRITE and\nany other write to the same store can therefore deadlock each other.\n\nTake the locks in the same order as everywhere else.\n\nCorrect the comment above map_region() while here: the provisioning map is\ncovered by the metadata lock rather than the data lock, which is why\nresp_unmap() takes only the metadata lock.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ]
+            },
+            "CVE-2026-143448": {
+                "cve_id": "CVE-2026-143448",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nRDMA/bnxt_re: Validate SRQ max_sge at create time\n\nbnxt_re_create_srq() stored attr.max_sge into srq->qplib_srq.max_sge\nunvalidated, which defeats the num_sge check in\nbnxt_re_post_srq_recv() since that check compares against this same\nattacker-chosen value. Reject max_sge > dev_attr->max_srq_sges at\ncreate time, and clamp dev_attr->max_srq_sges to BNXT_STATIC_MAX_SGE\nsince SRQ WQEs use the fixed-size SGE array.",
+                "severity": "HIGH",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ]
+            },
+            "CVE-2026-143450": {
+                "cve_id": "CVE-2026-143450",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nwifi: ath12k: fix out-of-bounds access on TX stats arrays\n\nThe fw_tx_status[], tx_wbm_rel_source[], and tqm_rel_reason[] arrays\nare indexed directly by values read from hardware without bounds checks.\nValues at or beyond MAX_FW_TX_STATUS, HAL_WBM_REL_SRC_MODULE_MAX, or\nMAX_TQM_RELEASE_REASON respectively would write past the end of the\narrays causing memory corruption.\n\nAdd likely() bounds checks before incrementing each counter. For\ntx_wbm_rel_source[] and tqm_rel_reason[], add WARN_ON_ONCE() on the\nout-of-bounds else branch. For fw_tx_status[], no WARN_ON_ONCE is added\nsince the switch statement that follows already calls ath12k_warn() in\nits default: branch for unknown values, avoiding a double-warn.\n\nTested-on: QCN9274 hw2.0 PCI WLAN.WBE.1.6.r1-00402-QCAHKSWPL_SILICONZ-1",
+                "severity": "HIGH",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ]
+            },
+            "CVE-2026-143451": {
+                "cve_id": "CVE-2026-143451",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nPCI/TPH: Validate the firmware Steering Tag response\n\nTPH _DSM returns an eight-byte Steering Tag information buffer.  Checking\nonly the ACPI object type allows a short firmware response to be read\nbeyond the end of its buffer.\n\nFor safety, require a non-NULL buffer containing the complete value before\ncopying it. Use memcpy() so that reading the response does not depend on\nthe alignment of the firmware buffer.",
+                "severity": "LOW",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ]
+            },
+            "CVE-2026-143454": {
+                "cve_id": "CVE-2026-143454",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nRDMA/mlx5: Use DEFINE_RAW_FLEX for leftovers flow attributes\n\nCommit e91fb8b9d0ed (\"RDMA/mlx5: Avoid flexible array warning\") split\nthe leftovers_specs[] array into two separate structs to silence the\nsparse \"array of flexible structures\" warning, but in doing so reversed\nthe member order: eth_flow was placed before flow_attr.\n\n_create_flow_rule() locates the flow specs with:\n\n    ib_flow = (void *)flow_attr + sizeof(*flow_attr);\n\nwhich expects the spec data to immediately follow the ib_flow_attr.\nWith the reversed order, flow_attr is the last member, so ib_flow\npoints past the end of the struct and the num_of_specs = 1 loop reads\nout-of-bounds memory (whatever static data follows in the .data\nsection), producing incorrect flow rules or a crash.\n\nRebuild the leftovers attributes with DEFINE_RAW_FLEX(), which declares\nan on-stack struct ib_flow_attr with a properly sized trailing flows[]\narray.  The ETH spec lives in flows[0].eth at exactly the offset\n_create_flow_rule() expects, so no layout-dependent composite struct is\nneeded.  This also avoids embedding a structure that contains a flexible\narray member as a non-last member, which would trigger\n-Wflex-array-member-not-at-end once the warning is enabled.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ]
+            },
+            "CVE-2026-143456": {
+                "cve_id": "CVE-2026-143456",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ncrypto: qat - avoid OOB read when stripping RSA leading zeros\n\nThe logical AND operator uses short-circuit evaluation: the first\noperand is always evaluated, while the second is evaluated only if\nthe first is true. Because the first operand dereferences a pointer,\nit may cause an out-of-bounds access before the bounds check in the\nsecond operand is evaluated.\n\nResolve this by checking the vlen prior to the pointer being dereferenced.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ]
+            },
+            "CVE-2026-143458": {
+                "cve_id": "CVE-2026-143458",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nefi/cper: Read only validated fields in cper_mem_err_pack()\n\ncper_mem_err_pack() copies extended, rank, mem_array_handle and\nmem_dev_handle unconditionally. Those live at offsets 73 to 79, past the\nend of struct cper_sec_mem_err_old, the 73-byte UEFI 2.1/2.2 layout that\nolder firmware still emits and that cper_estatus_print_section() admits.\nOn such a record the copy reads up to seven bytes past the payload, and off\nthe end of the error status block when that section is the last one.\n\nCopy each of the four only when its validation bit is set, and zero it\notherwise. Nothing is lost: a 2.1/2.2 record leaves those bits clear, and\nevery consumer of struct cper_mem_err_compact already gates the fields on\nthe same bits. Zeroing also stops callers reading them back out of the\nuninitialised on-stack struct they pass in.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ]
+            },
+            "CVE-2026-143461": {
+                "cve_id": "CVE-2026-143461",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nnet: fix frag_list leak in skb_segment_list() error path\n\nskb_segment_list() detaches the frag_list from the head skb and moves\nits members one by one to the skb->next chain. On error, err_linearize\nfrees that chain with kfree_skb_list(skb->next), relying on the members\nnot yet processed to still be linked after the current one.\n\nThis does not hold when the current member was shared: it is replaced\nby skb_clone(), and __skb_clone() clears ->next. If __skb_linearize()\nthen fails on that clone, the remaining members are no longer reachable\nfrom skb->next nor from skb_shinfo(skb)->frag_list, and they leak.\n\nThe skb_shared() error branch already relinks nskb->next to list_skb\nbefore jumping to err_linearize. Do it unconditionally right after nskb\nis added to the chain, so every error exit sees the remaining members.\nOn the last member list_skb is NULL, which still terminates the chain.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ]
+            },
             "CVE-2026-22976": {
                 "cve_id": "CVE-2026-22976",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
