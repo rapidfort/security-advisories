@@ -12331,7 +12331,7 @@
                 "cve_id": "CVE-2024-35910",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ntcp: properly terminate timers for kernel sockets\n\nWe had various syzbot reports about tcp timers firing after\nthe corresponding netns has been dismantled.\n\nFortunately Josef Bacik could trigger the issue more often,\nand could test a patch I wrote two years ago.\n\nWhen TCP sockets are closed, we call inet_csk_clear_xmit_timers()\nto 'stop' the timers.\n\ninet_csk_clear_xmit_timers() can be called from any context,\nincluding when socket lock is held.\nThis is the reason it uses sk_stop_timer(), aka del_timer().\nThis means that ongoing timers might finish much later.\n\nFor user sockets, this is fine because each running timer\nholds a reference on the socket, and the user socket holds\na reference on the netns.\n\nFor kernel sockets, we risk that the netns is freed before\ntimer can complete, because kernel sockets do not hold\nreference on the netns.\n\nThis patch adds inet_csk_clear_xmit_timers_sync() function\nthat using sk_stop_timer_sync() to make sure all timers\nare terminated before the kernel socket is released.\nModules using kernel sockets close them in their netns exit()\nhandler.\n\nAlso add sock_not_owned_by_me() helper to get LOCKDEP\nsupport : inet_csk_clear_xmit_timers_sync() must not be called\nwhile socket lock is held.\n\nIt is very possible we can revert in the future commit\n3a58f13a881e (\"net: rds: acquire refcount on TCP sockets\")\nwhich attempted to solve the issue in rds only.\n(net/smc/af_smc.c and net/mptcp/subflow.c have similar code)\n\nWe probably can remove the check_net() tests from\ntcp_out_of_resources() and __tcp_close() in the future.",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "fixed",
                 "events": [
                     {
@@ -12345,7 +12345,7 @@
                 "cve_id": "CVE-2024-35925",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nblock: prevent division by zero in blk_rq_stat_sum()\n\nThe expression dst->nr_samples + src->nr_samples may\nhave zero value on overflow. It is necessary to add\na check to avoid division by zero.\n\nFound by Linux Verification Center (linuxtesting.org) with Svace.",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "fixed",
                 "events": [
                     {
@@ -12373,7 +12373,7 @@
                 "cve_id": "CVE-2024-35935",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nbtrfs: send: handle path ref underflow in header iterate_inode_ref()\n\nChange BUG_ON to proper error handling if building the path buffer\nfails. The pointers are not printed so we don't accidentally leak kernel\naddresses.",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "fixed",
                 "events": [
                     {
@@ -12415,7 +12415,7 @@
                 "cve_id": "CVE-2024-35947",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ndyndbg: fix old BUG_ON in >control parser\n\nFix a BUG_ON from 2009.  Even if it looks \"unreachable\" (I didn't\nreally look), lets make sure by removing it, doing pr_err and return\n-EINVAL instead.",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "fixed",
                 "events": [
                     {
@@ -12443,7 +12443,7 @@
                 "cve_id": "CVE-2024-35955",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nkprobes: Fix possible use-after-free issue on kprobe registration\n\nWhen unloading a module, its state is changing MODULE_STATE_LIVE ->\n MODULE_STATE_GOING -> MODULE_STATE_UNFORMED. Each change will take\na time. `is_module_text_address()` and `__module_text_address()`\nworks with MODULE_STATE_LIVE and MODULE_STATE_GOING.\nIf we use `is_module_text_address()` and `__module_text_address()`\nseparately, there is a chance that the first one is succeeded but the\nnext one is failed because module->state becomes MODULE_STATE_UNFORMED\nbetween those operations.\n\nIn `check_kprobe_address_safe()`, if the second `__module_text_address()`\nis failed, that is ignored because it expected a kernel_text address.\nBut it may have failed simply because module->state has been changed\nto MODULE_STATE_UNFORMED. In this case, arm_kprobe() will try to modify\nnon-exist module text address (use-after-free).\n\nTo fix this problem, we should not use separated `is_module_text_address()`\nand `__module_text_address()`, but use only `__module_text_address()`\nonce and do `try_module_get(module)` which is only available with\nMODULE_STATE_LIVE.",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "fixed",
                 "events": [
                     {
@@ -12471,7 +12471,7 @@
                 "cve_id": "CVE-2024-35969",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nipv6: fix race condition between ipv6_get_ifaddr and ipv6_del_addr\n\nAlthough ipv6_get_ifaddr walks inet6_addr_lst under the RCU lock, it\nstill means hlist_for_each_entry_rcu can return an item that got removed\nfrom the list. The memory itself of such item is not freed thanks to RCU\nbut nothing guarantees the actual content of the memory is sane.\n\nIn particular, the reference count can be zero. This can happen if\nipv6_del_addr is called in parallel. ipv6_del_addr removes the entry\nfrom inet6_addr_lst (hlist_del_init_rcu(&ifp->addr_lst)) and drops all\nreferences (__in6_ifa_put(ifp) + in6_ifa_put(ifp)). With bad enough\ntiming, this can happen:\n\n1. In ipv6_get_ifaddr, hlist_for_each_entry_rcu returns an entry.\n\n2. Then, the whole ipv6_del_addr is executed for the given entry. The\n   reference count drops to zero and kfree_rcu is scheduled.\n\n3. ipv6_get_ifaddr continues and tries to increments the reference count\n   (in6_ifa_hold).\n\n4. The rcu is unlocked and the entry is freed.\n\n5. The freed entry is returned.\n\nPrevent increasing of the reference count in such case. The name\nin6_ifa_hold_safe is chosen to mimic the existing fib6_info_hold_safe.\n\n[   41.506330] refcount_t: addition on 0; use-after-free.\n[   41.506760] WARNING: CPU: 0 PID: 595 at lib/refcount.c:25 refcount_warn_saturate+0xa5/0x130\n[   41.507413] Modules linked in: veth bridge stp llc\n[   41.507821] CPU: 0 PID: 595 Comm: python3 Not tainted 6.9.0-rc2.main-00208-g49563be82afa #14\n[   41.508479] Hardware name: QEMU Standard PC (i440FX + PIIX, 1996)\n[   41.509163] RIP: 0010:refcount_warn_saturate+0xa5/0x130\n[   41.509586] Code: ad ff 90 0f 0b 90 90 c3 cc cc cc cc 80 3d c0 30 ad 01 00 75 a0 c6 05 b7 30 ad 01 01 90 48 c7 c7 38 cc 7a 8c e8 cc 18 ad ff 90 <0f> 0b 90 90 c3 cc cc cc cc 80 3d 98 30 ad 01 00 0f 85 75 ff ff ff\n[   41.510956] RSP: 0018:ffffbda3c026baf0 EFLAGS: 00010282\n[   41.511368] RAX: 0000000000000000 RBX: ffff9e9c46914800 RCX: 0000000000000000\n[   41.511910] RDX: ffff9e9c7ec29c00 RSI: ffff9e9c7ec1c900 RDI: ffff9e9c7ec1c900\n[   41.512445] RBP: ffff9e9c43660c9c R08: 0000000000009ffb R09: 00000000ffffdfff\n[   41.512998] R10: 00000000ffffdfff R11: ffffffff8ca58a40 R12: ffff9e9c4339a000\n[   41.513534] R13: 0000000000000001 R14: ffff9e9c438a0000 R15: ffffbda3c026bb48\n[   41.514086] FS:  00007fbc4cda1740(0000) GS:ffff9e9c7ec00000(0000) knlGS:0000000000000000\n[   41.514726] CS:  0010 DS: 0000 ES: 0000 CR0: 0000000080050033\n[   41.515176] CR2: 000056233b337d88 CR3: 000000000376e006 CR4: 0000000000370ef0\n[   41.515713] DR0: 0000000000000000 DR1: 0000000000000000 DR2: 0000000000000000\n[   41.516252] DR3: 0000000000000000 DR6: 00000000fffe0ff0 DR7: 0000000000000400\n[   41.516799] Call Trace:\n[   41.517037]  <TASK>\n[   41.517249]  ? __warn+0x7b/0x120\n[   41.517535]  ? refcount_warn_saturate+0xa5/0x130\n[   41.517923]  ? report_bug+0x164/0x190\n[   41.518240]  ? handle_bug+0x3d/0x70\n[   41.518541]  ? exc_invalid_op+0x17/0x70\n[   41.520972]  ? asm_exc_invalid_op+0x1a/0x20\n[   41.521325]  ? refcount_warn_saturate+0xa5/0x130\n[   41.521708]  ipv6_get_ifaddr+0xda/0xe0\n[   41.522035]  inet6_rtm_getaddr+0x342/0x3f0\n[   41.522376]  ? __pfx_inet6_rtm_getaddr+0x10/0x10\n[   41.522758]  rtnetlink_rcv_msg+0x334/0x3d0\n[   41.523102]  ? netlink_unicast+0x30f/0x390\n[   41.523445]  ? __pfx_rtnetlink_rcv_msg+0x10/0x10\n[   41.523832]  netlink_rcv_skb+0x53/0x100\n[   41.524157]  netlink_unicast+0x23b/0x390\n[   41.524484]  netlink_sendmsg+0x1f2/0x440\n[   41.524826]  __sys_sendto+0x1d8/0x1f0\n[   41.525145]  __x64_sys_sendto+0x1f/0x30\n[   41.525467]  do_syscall_64+0xa5/0x1b0\n[   41.525794]  entry_SYSCALL_64_after_hwframe+0x72/0x7a\n[   41.526213] RIP: 0033:0x7fbc4cfcea9a\n[   41.526528] Code: d8 64 89 02 48 c7 c0 ff ff ff ff eb b8 0f 1f 00 f3 0f 1e fa 41 89 ca 64 8b 04 25 18 00 00 00 85 c0 75 15 b8 2c 00 00 00 0f 05 <48> 3d 00 f0 ff ff 77 7e c3 0f 1f 44 00 00 41 54 48 83 ec 30 44 89\n[   41.527942] RSP: 002b:00007f\n---truncated---",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "fixed",
                 "events": [
                     {
@@ -12499,7 +12499,7 @@
                 "cve_id": "CVE-2024-35973",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ngeneve: fix header validation in geneve[6]_xmit_skb\n\nsyzbot is able to trigger an uninit-value in geneve_xmit() [1]\n\nProblem : While most ip tunnel helpers (like ip_tunnel_get_dsfield())\nuses skb_protocol(skb, true), pskb_inet_may_pull() is only using\nskb->protocol.\n\nIf anything else than ETH_P_IPV6 or ETH_P_IP is found in skb->protocol,\npskb_inet_may_pull() does nothing at all.\n\nIf a vlan tag was provided by the caller (af_packet in the syzbot case),\nthe network header might not point to the correct location, and skb\nlinear part could be smaller than expected.\n\nAdd skb_vlan_inet_prepare() to perform a complete mac validation.\n\nUse this in geneve for the moment, I suspect we need to adopt this\nmore broadly.\n\nv4 - Jakub reported v3 broke l2_tos_ttl_inherit.sh selftest\n   - Only call __vlan_get_protocol() for vlan types.\n\nv2,v3 - Addressed Sabrina comments on v1 and v2\n\n[1]\n\nBUG: KMSAN: uninit-value in geneve_xmit_skb drivers/net/geneve.c:910 [inline]\n BUG: KMSAN: uninit-value in geneve_xmit+0x302d/0x5420 drivers/net/geneve.c:1030\n  geneve_xmit_skb drivers/net/geneve.c:910 [inline]\n  geneve_xmit+0x302d/0x5420 drivers/net/geneve.c:1030\n  __netdev_start_xmit include/linux/netdevice.h:4903 [inline]\n  netdev_start_xmit include/linux/netdevice.h:4917 [inline]\n  xmit_one net/core/dev.c:3531 [inline]\n  dev_hard_start_xmit+0x247/0xa20 net/core/dev.c:3547\n  __dev_queue_xmit+0x348d/0x52c0 net/core/dev.c:4335\n  dev_queue_xmit include/linux/netdevice.h:3091 [inline]\n  packet_xmit+0x9c/0x6c0 net/packet/af_packet.c:276\n  packet_snd net/packet/af_packet.c:3081 [inline]\n  packet_sendmsg+0x8bb0/0x9ef0 net/packet/af_packet.c:3113\n  sock_sendmsg_nosec net/socket.c:730 [inline]\n  __sock_sendmsg+0x30f/0x380 net/socket.c:745\n  __sys_sendto+0x685/0x830 net/socket.c:2191\n  __do_sys_sendto net/socket.c:2203 [inline]\n  __se_sys_sendto net/socket.c:2199 [inline]\n  __x64_sys_sendto+0x125/0x1d0 net/socket.c:2199\n do_syscall_64+0xd5/0x1f0\n entry_SYSCALL_64_after_hwframe+0x6d/0x75\n\nUninit was created at:\n  slab_post_alloc_hook mm/slub.c:3804 [inline]\n  slab_alloc_node mm/slub.c:3845 [inline]\n  kmem_cache_alloc_node+0x613/0xc50 mm/slub.c:3888\n  kmalloc_reserve+0x13d/0x4a0 net/core/skbuff.c:577\n  __alloc_skb+0x35b/0x7a0 net/core/skbuff.c:668\n  alloc_skb include/linux/skbuff.h:1318 [inline]\n  alloc_skb_with_frags+0xc8/0xbf0 net/core/skbuff.c:6504\n  sock_alloc_send_pskb+0xa81/0xbf0 net/core/sock.c:2795\n  packet_alloc_skb net/packet/af_packet.c:2930 [inline]\n  packet_snd net/packet/af_packet.c:3024 [inline]\n  packet_sendmsg+0x722d/0x9ef0 net/packet/af_packet.c:3113\n  sock_sendmsg_nosec net/socket.c:730 [inline]\n  __sock_sendmsg+0x30f/0x380 net/socket.c:745\n  __sys_sendto+0x685/0x830 net/socket.c:2191\n  __do_sys_sendto net/socket.c:2203 [inline]\n  __se_sys_sendto net/socket.c:2199 [inline]\n  __x64_sys_sendto+0x125/0x1d0 net/socket.c:2199\n do_syscall_64+0xd5/0x1f0\n entry_SYSCALL_64_after_hwframe+0x6d/0x75\n\nCPU: 0 PID: 5033 Comm: syz-executor346 Not tainted 6.9.0-rc1-syzkaller-00005-g928a87efa423 #0\nHardware name: Google Google Compute Engine/Google Compute Engine, BIOS Google 02/29/2024",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "fixed",
                 "events": [
                     {
@@ -12695,7 +12695,7 @@
                 "cve_id": "CVE-2024-36017",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nrtnetlink: Correct nested IFLA_VF_VLAN_LIST attribute validation\n\nEach attribute inside a nested IFLA_VF_VLAN_LIST is assumed to be a\nstruct ifla_vf_vlan_info so the size of such attribute needs to be at least\nof sizeof(struct ifla_vf_vlan_info) which is 14 bytes.\nThe current size validation in do_setvfinfo is against NLA_HDRLEN (4 bytes)\nwhich is less than sizeof(struct ifla_vf_vlan_info) so this validation\nis not enough and a too small attribute might be cast to a\nstruct ifla_vf_vlan_info, this might result in an out of bands\nread access when accessing the saved (casted) entry in ivvl.",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "fixed",
                 "events": [
                     {
@@ -12821,7 +12821,7 @@
                 "cve_id": "CVE-2024-36883",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nnet: fix out-of-bounds access in ops_init\n\nnet_alloc_generic is called by net_alloc, which is called without any\nlocking. It reads max_gen_ptrs, which is changed under pernet_ops_rwsem. It\nis read twice, first to allocate an array, then to set s.len, which is\nlater used to limit the bounds of the array access.\n\nIt is possible that the array is allocated and another thread is\nregistering a new pernet ops, increments max_gen_ptrs, which is then used\nto set s.len with a larger than allocated length for the variable array.\n\nFix it by reading max_gen_ptrs only once in net_alloc_generic. If\nmax_gen_ptrs is later incremented, it will be caught in net_assign_generic.",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "fixed",
                 "events": [
                     {
@@ -12933,7 +12933,7 @@
                 "cve_id": "CVE-2024-36902",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nipv6: fib6_rules: avoid possible NULL dereference in fib6_rule_action()\n\nsyzbot is able to trigger the following crash [1],\ncaused by unsafe ip6_dst_idev() use.\n\nIndeed ip6_dst_idev() can return NULL, and must always be checked.\n\n[1]\n\nOops: general protection fault, probably for non-canonical address 0xdffffc0000000000: 0000 [#1] PREEMPT SMP KASAN PTI\nKASAN: null-ptr-deref in range [0x0000000000000000-0x0000000000000007]\nCPU: 0 PID: 31648 Comm: syz-executor.0 Not tainted 6.9.0-rc4-next-20240417-syzkaller #0\nHardware name: Google Google Compute Engine/Google Compute Engine, BIOS Google 03/27/2024\n RIP: 0010:__fib6_rule_action net/ipv6/fib6_rules.c:237 [inline]\n RIP: 0010:fib6_rule_action+0x241/0x7b0 net/ipv6/fib6_rules.c:267\nCode: 02 00 00 49 8d 9f d8 00 00 00 48 89 d8 48 c1 e8 03 42 80 3c 20 00 74 08 48 89 df e8 f9 32 bf f7 48 8b 1b 48 89 d8 48 c1 e8 03 <42> 80 3c 20 00 74 08 48 89 df e8 e0 32 bf f7 4c 8b 03 48 89 ef 4c\nRSP: 0018:ffffc9000fc1f2f0 EFLAGS: 00010246\nRAX: 0000000000000000 RBX: 0000000000000000 RCX: 1a772f98c8186700\nRDX: 0000000000000003 RSI: ffffffff8bcac4e0 RDI: ffffffff8c1f9760\nRBP: ffff8880673fb980 R08: ffffffff8fac15ef R09: 1ffffffff1f582bd\nR10: dffffc0000000000 R11: fffffbfff1f582be R12: dffffc0000000000\nR13: 0000000000000080 R14: ffff888076509000 R15: ffff88807a029a00\nFS:  00007f55e82ca6c0(0000) GS:ffff8880b9400000(0000) knlGS:0000000000000000\nCS:  0010 DS: 0000 ES: 0000 CR0: 0000000080050033\nCR2: 0000001b31d23000 CR3: 0000000022b66000 CR4: 00000000003506f0\nDR0: 0000000000000000 DR1: 0000000000000000 DR2: 0000000000000000\nDR3: 0000000000000000 DR6: 00000000fffe0ff0 DR7: 0000000000000400\nCall Trace:\n <TASK>\n  fib_rules_lookup+0x62c/0xdb0 net/core/fib_rules.c:317\n  fib6_rule_lookup+0x1fd/0x790 net/ipv6/fib6_rules.c:108\n  ip6_route_output_flags_noref net/ipv6/route.c:2637 [inline]\n  ip6_route_output_flags+0x38e/0x610 net/ipv6/route.c:2649\n  ip6_route_output include/net/ip6_route.h:93 [inline]\n  ip6_dst_lookup_tail+0x189/0x11a0 net/ipv6/ip6_output.c:1120\n  ip6_dst_lookup_flow+0xb9/0x180 net/ipv6/ip6_output.c:1250\n  sctp_v6_get_dst+0x792/0x1e20 net/sctp/ipv6.c:326\n  sctp_transport_route+0x12c/0x2e0 net/sctp/transport.c:455\n  sctp_assoc_add_peer+0x614/0x15c0 net/sctp/associola.c:662\n  sctp_connect_new_asoc+0x31d/0x6c0 net/sctp/socket.c:1099\n  __sctp_connect+0x66d/0xe30 net/sctp/socket.c:1197\n  sctp_connect net/sctp/socket.c:4819 [inline]\n  sctp_inet_connect+0x149/0x1f0 net/sctp/socket.c:4834\n  __sys_connect_file net/socket.c:2048 [inline]\n  __sys_connect+0x2df/0x310 net/socket.c:2065\n  __do_sys_connect net/socket.c:2075 [inline]\n  __se_sys_connect net/socket.c:2072 [inline]\n  __x64_sys_connect+0x7a/0x90 net/socket.c:2072\n  do_syscall_x64 arch/x86/entry/common.c:52 [inline]\n  do_syscall_64+0xf5/0x240 arch/x86/entry/common.c:83\n entry_SYSCALL_64_after_hwframe+0x77/0x7f",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "fixed",
                 "events": [
                     {
@@ -12975,7 +12975,7 @@
                 "cve_id": "CVE-2024-36905",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ntcp: defer shutdown(SEND_SHUTDOWN) for TCP_SYN_RECV sockets\n\nTCP_SYN_RECV state is really special, it is only used by\ncross-syn connections, mostly used by fuzzers.\n\nIn the following crash [1], syzbot managed to trigger a divide\nby zero in tcp_rcv_space_adjust()\n\nA socket makes the following state transitions,\nwithout ever calling tcp_init_transfer(),\nmeaning tcp_init_buffer_space() is also not called.\n\n         TCP_CLOSE\nconnect()\n         TCP_SYN_SENT\n         TCP_SYN_RECV\nshutdown() -> tcp_shutdown(sk, SEND_SHUTDOWN)\n         TCP_FIN_WAIT1\n\nTo fix this issue, change tcp_shutdown() to not\nperform a TCP_SYN_RECV -> TCP_FIN_WAIT1 transition,\nwhich makes no sense anyway.\n\nWhen tcp_rcv_state_process() later changes socket state\nfrom TCP_SYN_RECV to TCP_ESTABLISH, then look at\nsk->sk_shutdown to finally enter TCP_FIN_WAIT1 state,\nand send a FIN packet from a sane socket state.\n\nThis means tcp_send_fin() can now be called from BH\ncontext, and must use GFP_ATOMIC allocations.\n\n[1]\ndivide error: 0000 [#1] PREEMPT SMP KASAN NOPTI\nCPU: 1 PID: 5084 Comm: syz-executor358 Not tainted 6.9.0-rc6-syzkaller-00022-g98369dccd2f8 #0\nHardware name: Google Google Compute Engine/Google Compute Engine, BIOS Google 03/27/2024\n RIP: 0010:tcp_rcv_space_adjust+0x2df/0x890 net/ipv4/tcp_input.c:767\nCode: e3 04 4c 01 eb 48 8b 44 24 38 0f b6 04 10 84 c0 49 89 d5 0f 85 a5 03 00 00 41 8b 8e c8 09 00 00 89 e8 29 c8 48 0f af c3 31 d2 <48> f7 f1 48 8d 1c 43 49 8d 96 76 08 00 00 48 89 d0 48 c1 e8 03 48\nRSP: 0018:ffffc900031ef3f0 EFLAGS: 00010246\nRAX: 0c677a10441f8f42 RBX: 000000004fb95e7e RCX: 0000000000000000\nRDX: 0000000000000000 RSI: 0000000000000000 RDI: 0000000000000000\nRBP: 0000000027d4b11f R08: ffffffff89e535a4 R09: 1ffffffff25e6ab7\nR10: dffffc0000000000 R11: ffffffff8135e920 R12: ffff88802a9f8d30\nR13: dffffc0000000000 R14: ffff88802a9f8d00 R15: 1ffff1100553f2da\nFS:  00005555775c0380(0000) GS:ffff8880b9500000(0000) knlGS:0000000000000000\nCS:  0010 DS: 0000 ES: 0000 CR0: 0000000080050033\nCR2: 00007f1155bf2304 CR3: 000000002b9f2000 CR4: 0000000000350ef0\nCall Trace:\n <TASK>\n  tcp_recvmsg_locked+0x106d/0x25a0 net/ipv4/tcp.c:2513\n  tcp_recvmsg+0x25d/0x920 net/ipv4/tcp.c:2578\n  inet6_recvmsg+0x16a/0x730 net/ipv6/af_inet6.c:680\n  sock_recvmsg_nosec net/socket.c:1046 [inline]\n  sock_recvmsg+0x109/0x280 net/socket.c:1068\n  ____sys_recvmsg+0x1db/0x470 net/socket.c:2803\n  ___sys_recvmsg net/socket.c:2845 [inline]\n  do_recvmmsg+0x474/0xae0 net/socket.c:2939\n  __sys_recvmmsg net/socket.c:3018 [inline]\n  __do_sys_recvmmsg net/socket.c:3041 [inline]\n  __se_sys_recvmmsg net/socket.c:3034 [inline]\n  __x64_sys_recvmmsg+0x199/0x250 net/socket.c:3034\n  do_syscall_x64 arch/x86/entry/common.c:52 [inline]\n  do_syscall_64+0xf5/0x240 arch/x86/entry/common.c:83\n entry_SYSCALL_64_after_hwframe+0x77/0x7f\nRIP: 0033:0x7faeb6363db9\nCode: 28 00 00 00 75 05 48 83 c4 28 c3 e8 c1 17 00 00 90 48 89 f8 48 89 f7 48 89 d6 48 89 ca 4d 89 c2 4d 89 c8 4c 8b 4c 24 08 0f 05 <48> 3d 01 f0 ff ff 73 01 c3 48 c7 c1 b8 ff ff ff f7 d8 64 89 01 48\nRSP: 002b:00007ffcc1997168 EFLAGS: 00000246 ORIG_RAX: 000000000000012b\nRAX: ffffffffffffffda RBX: 0000000000000000 RCX: 00007faeb6363db9\nRDX: 0000000000000001 RSI: 0000000020000bc0 RDI: 0000000000000005\nRBP: 0000000000000000 R08: 0000000000000000 R09: 000000000000001c\nR10: 0000000000000122 R11: 0000000000000246 R12: 0000000000000000\nR13: 0000000000000000 R14: 0000000000000001 R15: 0000000000000001",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "fixed",
                 "events": [
                     {
@@ -13185,7 +13185,7 @@
                 "cve_id": "CVE-2024-36940",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\npinctrl: core: delete incorrect free in pinctrl_enable()\n\nThe \"pctldev\" struct is allocated in devm_pinctrl_register_and_init().\nIt's a devm_ managed pointer that is freed by devm_pinctrl_dev_release(),\nso freeing it in pinctrl_enable() will lead to a double free.\n\nThe devm_pinctrl_dev_release() function frees the pindescs and destroys\nthe mutex as well.",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "fixed",
                 "events": [
                     {
@@ -13927,7 +13927,7 @@
                 "cve_id": "CVE-2024-39499",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nvmci: prevent speculation leaks by sanitizing event in event_deliver()\n\nCoverity spotted that event_msg is controlled by user-space,\nevent_msg->event_data.event is passed to event_deliver() and used\nas an index without sanitization.\n\nThis change ensures that the event index is sanitized to mitigate any\npossibility of speculative information leaks.\n\nThis bug was discovered and resolved using Coverity Static Analysis\nSecurity Testing (SAST) by Synopsys, Inc.\n\nOnly compile tested, no access to HW.",
-                "severity": "MEDIUM",
+                "severity": "HIGH",
                 "status": "fixed",
                 "events": [
                     {
@@ -13969,7 +13969,7 @@
                 "cve_id": "CVE-2024-39509",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nHID: core: remove unnecessary WARN_ON() in implement()\n\nSyzkaller hit a warning [1] in a call to implement() when trying\nto write a value into a field of smaller size in an output report.\n\nSince implement() already has a warn message printed out with the\nhelp of hid_warn() and value in question gets trimmed with:\n\t...\n\tvalue &= m;\n\t...\nWARN_ON may be considered superfluous. Remove it to suppress future\nsyzkaller triggers.\n\n[1]\nWARNING: CPU: 0 PID: 5084 at drivers/hid/hid-core.c:1451 implement drivers/hid/hid-core.c:1451 [inline]\nWARNING: CPU: 0 PID: 5084 at drivers/hid/hid-core.c:1451 hid_output_report+0x548/0x760 drivers/hid/hid-core.c:1863\nModules linked in:\nCPU: 0 PID: 5084 Comm: syz-executor424 Not tainted 6.9.0-rc7-syzkaller-00183-gcf87f46fd34d #0\nHardware name: Google Google Compute Engine/Google Compute Engine, BIOS Google 04/02/2024\nRIP: 0010:implement drivers/hid/hid-core.c:1451 [inline]\nRIP: 0010:hid_output_report+0x548/0x760 drivers/hid/hid-core.c:1863\n...\nCall Trace:\n <TASK>\n __usbhid_submit_report drivers/hid/usbhid/hid-core.c:591 [inline]\n usbhid_submit_report+0x43d/0x9e0 drivers/hid/usbhid/hid-core.c:636\n hiddev_ioctl+0x138b/0x1f00 drivers/hid/usbhid/hiddev.c:726\n vfs_ioctl fs/ioctl.c:51 [inline]\n __do_sys_ioctl fs/ioctl.c:904 [inline]\n __se_sys_ioctl+0xfc/0x170 fs/ioctl.c:890\n do_syscall_x64 arch/x86/entry/common.c:52 [inline]\n do_syscall_64+0xf5/0x240 arch/x86/entry/common.c:83\n entry_SYSCALL_64_after_hwframe+0x77/0x7f\n...",
-                "severity": "MEDIUM",
+                "severity": "HIGH",
                 "status": "fixed",
                 "events": [
                     {
@@ -14333,7 +14333,7 @@
                 "cve_id": "CVE-2024-40984",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nACPICA: Revert \"ACPICA: avoid Info: mapping multiple BARs. Your kernel is fine.\"\n\nUndo the modifications made in commit d410ee5109a1 (\"ACPICA: avoid\n\"Info: mapping multiple BARs. Your kernel is fine.\"\"). The initial\npurpose of this commit was to stop memory mappings for operation\nregions from overlapping page boundaries, as it can trigger warnings\nif different page attributes are present.\n\nHowever, it was found that when this situation arises, mapping\ncontinues until the boundary's end, but there is still an attempt to\nread/write the entire length of the map, leading to a NULL pointer\ndeference. For example, if a four-byte mapping request is made but\nonly one byte is mapped because it hits the current page boundary's\nend, a four-byte read/write attempt is still made, resulting in a NULL\npointer deference.\n\nInstead, map the entire length, as the ACPI specification does not\nmandate that it must be within the same page boundary. It is\npermissible for it to be mapped across different regions.",
-                "severity": "MEDIUM",
+                "severity": "HIGH",
                 "status": "fixed",
                 "events": [
                     {
@@ -14529,7 +14529,7 @@
                 "cve_id": "CVE-2024-41035",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nUSB: core: Fix duplicate endpoint bug by clearing reserved bits in the descriptor\n\nSyzbot has identified a bug in usbcore (see the Closes: tag below)\ncaused by our assumption that the reserved bits in an endpoint\ndescriptor's bEndpointAddress field will always be 0.  As a result of\nthe bug, the endpoint_is_duplicate() routine in config.c (and possibly\nother routines as well) may believe that two descriptors are for\ndistinct endpoints, even though they have the same direction and\nendpoint number.  This can lead to confusion, including the bug\nidentified by syzbot (two descriptors with matching endpoint numbers\nand directions, where one was interrupt and the other was bulk).\n\nTo fix the bug, we will clear the reserved bits in bEndpointAddress\nwhen we parse the descriptor.  (Note that both the USB-2.0 and USB-3.1\nspecs say these bits are \"Reserved, reset to zero\".)  This requires us\nto make a copy of the descriptor earlier in usb_parse_endpoint() and\nuse the copy instead of the original when checking for duplicates.",
-                "severity": "MEDIUM",
+                "severity": "HIGH",
                 "status": "fixed",
                 "events": [
                     {
@@ -16153,7 +16153,7 @@
                 "cve_id": "CVE-2024-45008",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nInput: MT - limit max slots\n\nsyzbot is reporting too large allocation at input_mt_init_slots(), for\nnum_slots is supplied from userspace using ioctl(UI_DEV_CREATE).\n\nSince nobody knows possible max slots, this patch chose 1024.",
-                "severity": "MEDIUM",
+                "severity": "HIGH",
                 "status": "fixed",
                 "events": [
                     {
@@ -16223,7 +16223,7 @@
                 "cve_id": "CVE-2024-45021",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nmemcg_write_event_control(): fix a user-triggerable oops\n\nwe are *not* guaranteed that anything past the terminating NUL\nis mapped (let alone initialized with anything sane).",
-                "severity": "MEDIUM",
+                "severity": "HIGH",
                 "status": "fixed",
                 "events": [
                     {
@@ -16671,7 +16671,7 @@
                 "cve_id": "CVE-2024-46840",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nbtrfs: clean up our handling of refs == 0 in snapshot delete\n\nIn reada we BUG_ON(refs == 0), which could be unkind since we aren't\nholding a lock on the extent leaf and thus could get a transient\nincorrect answer.  In walk_down_proc we also BUG_ON(refs == 0), which\ncould happen if we have extent tree corruption.  Change that to return\n-EUCLEAN.  In do_walk_down() we catch this case and handle it correctly,\nhowever we return -EIO, which -EUCLEAN is a more appropriate error code.\nFinally in walk_up_proc we have the same BUG_ON(refs == 0), so convert\nthat to proper error handling.  Also adjust the error message so we can\nactually do something with the information.",
-                "severity": "MEDIUM",
+                "severity": "HIGH",
                 "status": "fixed",
                 "events": [
                     {
@@ -57517,7 +57517,7 @@
                 "cve_id": "CVE-2026-99284",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nnet: skbuff: propagate shared-frag marker in skb_zerocopy()\n\nskb_zerocopy() moves frag descriptors from @from into @to and takes a\nreference on each frag, but it does not copy skb_shinfo(from)->flags into\nskb_shinfo(to)->flags.  A destination skb holding the same page-cache\nbacked frags as the source therefore reports skb_has_shared_frag() as\nfalse.\n\nThat breaks the invariant relied on by later in-place writers.  ESP input\nchecks skb_has_shared_frag() before deciding whether an uncloned\nnonlinear skb can skip skb_cow_data(); with the marker lost, an skb that\nskb_zerocopy() built for nfnetlink_queue or for an openvswitch upcall is\ndecrypted in place, letting an unprivileged user write into the page\ncache of a root-owned read-only file.\n\nPropagate SKBFL_SHARED_FRAG when frag descriptors are copied, as done for\nthe other frag-transfer helpers.",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "fixed",
                 "events": [
                     {
@@ -73068,10 +73068,94 @@
                     }
                 ]
             },
+            "CVE-2026-139802": {
+                "cve_id": "CVE-2026-139802",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nHID: roccat: savu: reject short special reports\n\nThe raw event callback runs before HID core validates and zero-pads the\nreport.  It passes the buffer to a helper which inspects data[0] and, for a\nspecial report, reads the complete struct savu_mouse_report_special.  A\ntruncated report can therefore cause an out-of-bounds read.\n\nRequire enough data for the special report before calling the helper.\nCommit 47669bec44fe (\"HID: asus: refactor the two workqueues and init\nsequence\") added the same kind of raw-event length validation to hid-asus.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
             "CVE-2026-139803": {
                 "cve_id": "CVE-2026-139803",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nHID: roccat: ryos: reject short special reports\n\nThe raw event callback runs before HID core validates and zero-pads the\nreport.  It reads the report number without checking the received length\nand passes matching data to roccat_report_event(), which copies a complete\nstruct ryos_report_special.  A truncated report can therefore cause an\nout-of-bounds read and expose adjacent data through the Roccat character\ndevice.\n\nRequire a complete special report before inspecting or forwarding it.\nCommit 47669bec44fe (\"HID: asus: refactor the two workqueues and init\nsequence\") added the same kind of raw-event length validation to hid-asus.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-139804": {
+                "cve_id": "CVE-2026-139804",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nHID: roccat: pyra: reject short button reports\n\nThe raw event callback runs before HID core validates and zero-pads the\nreport.  It passes the buffer to helpers which inspect data[0] and read a\ncomplete struct pyra_mouse_event_button for button reports.  A truncated\nreport can therefore cause an out-of-bounds read.\n\nRequire enough data for the button report before calling either helper.\nCommit 47669bec44fe (\"HID: asus: refactor the two workqueues and init\nsequence\") added the same kind of raw-event length validation to hid-asus.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-139805": {
+                "cve_id": "CVE-2026-139805",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nHID: roccat: konepure: reject short button reports\n\nThe raw event callback runs before HID core validates and zero-pads the\nreport.  It reads the report number without checking the received length\nand passes matching data to roccat_report_event(), which copies a complete\nstruct konepure_mouse_report_button.  A truncated report can therefore\ncause an out-of-bounds read and expose adjacent data through the Roccat\ncharacter device.\n\nRequire a complete button report before inspecting or forwarding it.\nCommit 47669bec44fe (\"HID: asus: refactor the two workqueues and init\nsequence\") added the same kind of raw-event length validation to hid-asus.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-139806": {
+                "cve_id": "CVE-2026-139806",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nHID: roccat: koneplus: reject short button reports\n\nThe raw event callback runs before HID core validates and zero-pads the\nreport.  It passes the buffer to helpers which inspect data[0] and, for a\nbutton report, read the complete struct koneplus_mouse_report_button.  A\ntruncated report can therefore cause an out-of-bounds read.\n\nRequire enough data for the button report before calling either helper.\nCommit 47669bec44fe (\"HID: asus: refactor the two workqueues and init\nsequence\") added the same kind of raw-event length validation to hid-asus.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-139807": {
+                "cve_id": "CVE-2026-139807",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nHID: roccat: isku: reject short button reports\n\nThe raw event callback runs before HID core validates and zero-pads the\nreport.  It passes the buffer to helpers which inspect data[0] and, for a\nbutton report, read the complete struct isku_report_button.  A truncated\nreport can therefore cause an out-of-bounds read.\n\nRequire enough data for the button report before calling either helper.\nCommit 47669bec44fe (\"HID: asus: refactor the two workqueues and init\nsequence\") added the same kind of raw-event length validation to hid-asus.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-139809": {
+                "cve_id": "CVE-2026-139809",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nHID: prodikeys: validate fixed-format MIDI reports\n\nThe HID core invokes raw_event callbacks before validating the report\nlength.  Prodikeys reports 0x01 and 0x04 are passed to handlers that always\nread bytes one through three, regardless of the supplied size.  A truncated\nreport can therefore cause an out-of-bounds read.\n\nRequire four bytes for the two fixed-format reports.  Keep report 0x03 on\nits existing variable-length path, which derives the number of note pairs\nfrom size and only accesses complete pairs.\n\nCommit 47669bec44fe (\"HID: asus: refactor the two workqueues and init\nsequence\") added the same kind of raw_event length validation to hid-asus.",
                 "severity": "UNKNOWN",
                 "status": "fixed",
                 "events": [
@@ -73096,10 +73180,164 @@
                     }
                 ]
             },
+            "CVE-2026-139812": {
+                "cve_id": "CVE-2026-139812",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nHID: cougar: reject short special-key reports\n\nThe HID core invokes raw_event callbacks before validating the report\nlength.  cougar_raw_event() reads the key code and action from offsets one\nand two without checking that those bytes are present.  A short report on\nthe special interface can therefore cause an out-of-bounds read.\n\nConsume reports that do not contain the action field before accessing the\nfixed offsets, consistent with the callback's handling of other reports on\nthe special interface.\n\nCommit 47669bec44fe (\"HID: asus: refactor the two workqueues and init\nsequence\") added the same kind of raw_event length validation to hid-asus.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
             "CVE-2026-142789": {
                 "cve_id": "CVE-2026-142789",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nHID: zydacron: validate key report length\n\nThe HID core invokes raw_event callbacks before validating the report\nlength.  zc_raw_event() verifies the report ID in byte zero and then reads\nthe key code from byte one for report IDs 0x02 and 0x03 without checking\nthat the second byte is present.\n\nA one-byte report reproduced the issue under KASAN:\n\n  BUG: KASAN: slab-out-of-bounds in zc_raw_event+0x54c/0x580\n  Read of size 1 by task hidtrigger/93\n  Call Trace:\n   zc_raw_event+0x54c/0x580\n   __hid_input_report+0x2ef/0x3a0\n   inject_store+0x479/0x490 [faketrans]\n\nRequire both the report ID and key code before processing the report.\n\nCommit 47669bec44fe (\"HID: asus: refactor the two workqueues and init\nsequence\") added the same kind of raw_event length validation to hid-asus.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142790": {
+                "cve_id": "CVE-2026-142790",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nsmb: client: fix OOB read in the SMB_FIND_FILE_UNIX name scan\n\ncifs_fill_dirent_unix() finds the length of an SMB_FIND_FILE_UNIX\nentry name by scanning for its terminating NUL, over up to PATH_MAX + 1\nUTF-16 units in cifs_unicode_bytelen() or PATH_MAX bytes in strnlen().\nNeither scan knows where the response ends. cifs_fill_dirent() only\nrequires the fixed part of the entry to fit, so the name can start\nexactly at the end of the received data, and a name that holds no\nterminator is then scanned for 8194 bytes, or 4096 bytes without\nunicode, past the end of the received data. SendReceive() copies at\nmost 16468 bytes into the 16588-byte cifs_request allocation, so for a\nresponse of that length up to 8074 of the bytes scanned lie past the\nend of the allocation. Before the preceding patches bounded where the\nentry starts, the entry itself could start up to 820 bytes past the\nend of the allocation at the default CIFSMaxBufSize, and its name 928\nbytes past it, so all 8194 scanned bytes would lie outside.\ncifs_fill_dirent() rejects the name afterwards because it extends past\nthe end of the response, so nothing of what was read is used, but the\nout-of-bounds read itself remains.\n\nSMB_FIND_FILE_UNIX is only used with SMB1 servers that offer the Unix\nextensions; SMB1 is not negotiated by default and requires an explicit\nvers=1.0 mount.\n\nBefore the preceding patches, an entry placed past the buffer left the\nscan out of bounds from its first read. They bound where the entry\nstarts, but nothing bounds the scan, so a name that holds no\nterminator still runs off the end of the allocation. Reproduced on\nthe unpatched tree with KASAN enabled, for an entry that starts\ninside the response, which is the case the preceding patches leave\nopen:\n\n ==================================================================\n BUG: KASAN: slab-out-of-bounds in cifs_save_resume_key.isra.0+0x75c/0x7f0\n Read of size 2 at addr ffff88807ee640cc by task ls/84\n\n CPU: 0 UID: 0 PID: 84 Comm: ls Not tainted 7.3.0-rc4-00457-gf14572c203d5 #69 PREEMPT(lazy)\n Call Trace:\n  <TASK>\n  kasan_report+0xdf/0x1a0\n  cifs_save_resume_key.isra.0+0x75c/0x7f0\n  cifs_readdir+0x1ed6/0x29c0\n  iterate_dir+0x1c0/0x570\n  __x64_sys_getdents64+0x133/0x270\n  do_syscall_64+0x109/0x5d0\n  entry_SYSCALL_64_after_hwframe+0x77/0x7f\n  </TASK>\n\n Allocated by task 84 on cpu 1 at 15.751078s:\n  cifs_buf_get+0x36/0x90\n  smb_init+0x4f/0x110\n  CIFSFindNext+0xf7/0x14c0\n  cifs_readdir+0xf51/0x29c0\n\n The buggy address belongs to the object at ffff88807ee60000\n  which belongs to the cache cifs_request of size 16588\n The buggy address is located 0 bytes to the right of\n  allocated 16588-byte region [ffff88807ee60000, ffff88807ee640cc)\n ==================================================================\n\nThe two bytes read there are one UTF-16 unit of the scan, at the first\nbyte past the end of the object. The scan carries on from there,\nreported again 2, 4 and 6 bytes to the right.\n\nPass the number of bytes that follow the fixed part of the entry to\ncifs_fill_dirent_unix() and stop both scans there. A scan that reaches\nthe end of the response without finding a terminator now fails: it\nreturns a name that ends exactly at the end of the response and would\notherwise pass the bound, so cifs_fill_dirent() requires the position\nof the terminator of an SMB_FIND_FILE_UNIX name to lie inside the\nresponse as well. Accepting such a name truncated at the end of the\nresponse would turn a malformed entry into a directory entry, or a\nresume name, that no server sent. A name longer than the PATH_MAX cap\nof the scans is still truncated there, as before, when the response\nextends past the cap. The message cifs_unicode_bytelen() logs when it\nfinds no terminator now covers both limits.\n\nThis patch depends on \"smb: client: fix OOB read of the resume name\nsent in TRANS2_FIND_NEXT2\", which adds the end argument of\ncifs_fill_dirent() and the length it deri\n---truncated---",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142791": {
+                "cve_id": "CVE-2026-142791",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nxfs: fix buffer overflow in corrupt inline attr structure\n\nLOLLM noticed a buffer overrun if the xattr scrubber encounters a file\nwith a shortform attr fork with sf->count > 0 but if_bytes ==\nsizeof(struct xfs_attr_sf_hdr).  Basically, we have enough data to have\na header with a nonzero count, but no space for any of those shortform\nentries.  In this case, the xfs_attr_sf_nextentry() call will run off\nthe end of if_data and blow up.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142792": {
+                "cve_id": "CVE-2026-142792",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nresource: report a devm_request_resource() conflict under the lock\n\ndevm_request_resource() calls request_resource_conflict(), which takes\nresource_lock, tries to insert the new resource and returns a pointer to\nthe conflicting resource after dropping the lock.  The error message is\nthen formatted from that pointer: conflict->name and the %pR argument\nread the name, start, end, flags and desc of a resource that nothing\npins any more.  The owner of the conflicting resource may call\nrelease_resource() and free it the moment the lock is dropped.\n\nThe conflicting resource normally belongs to another device.  With two\ndevices whose drivers claim overlapping regions (two PCI host bridges\nwhose \"ranges\" windows overlap, two instances of a controller on the\nsame aperture, or a stale claim an administrator is replacing), the\nfollowing interleaving reads freed memory:\n\n  CPU 0: driver B probe                  CPU 1: driver A unbind\n  devm_request_resource(devB, root, resB)\n    request_resource_conflict()\n      write_lock(&resource_lock)\n      __request_resource() -> resA\n      write_unlock(&resource_lock)\n                                         devres_release_all(devA)\n                                           devm_resource_release()\n                                             release_resource(resA)\n                                         put_device() -> kfree(resA)\n    dev_err(..., resA->name, resA)        use after free\n\nBoth halves are reachable from userspace on any kernel: a write to the\n\"unbind\" file of the driver that holds the region and a write to the\n\"bind\" file of the driver that wants it.  One in-tree path is\ndrivers/pci/bus.c devm_request_pci_bus_resources(), called from host\nbridge probe for every bridge window; the windows are the embedded\nstruct resource of kzalloc'ed resource_entry objects that\npci_free_resource_list() frees when the other bridge is released.\nIn the common case the \"resource collision\" message is garbled; with\nthe slab object poisoned (CONFIG_SLUB_DEBUG) or reused, formatting\nconflict->name oopses, and KASAN reports a slab-use-after-free read in\ndevm_request_resource().  All of this happens in a probe that is\nalready failing with -EBUSY.  The window is a few hundred instructions\nwide and exists only when two devices actually collide, so the race\nhas not been observed outside of analysis.\n\nDo the same here: take resource_lock, insert with __request_resource()\nand print the diagnostic while the lock still keeps the conflicting\nresource in the tree, then drop the lock.  The return values and the\ndevres handling are unchanged.\n\nThe change was built for x86_64 and RISC-V; the resource KUnit tests\npass on both.\n\nFound by formal verification of kernel/resource.c against the kernel\nbinary.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142794": {
+                "cve_id": "CVE-2026-142794",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nmm: khugepaged: fix folio is used after pte_unmap_unlock()\n\nAfter the page table lock has dropped, the folio can be freed\nconcurrently.  The trace_mm_khugepaged_scan_pmd() is left with a dangling\nfolio pointer.\n\nSo using the folio_pfn() before dropping the page table lock, closing\nuse-after-free window.\n\nAnd other pre-existing bug, When the `for (i = 0; i < HPAGE_PMD_NR; i++)`\niteration to terminate and the folio operation preceding is normal, but\npfn will be incorrect.  so we really only trace the PFN if it really was\nproblematic.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142795": {
+                "cve_id": "CVE-2026-142795",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nmm: khugepaged: fix folio is used after folio_put/unlock()\n\nOn the rollback path, folio_put() has already dropped the last reference\nof new_folio.  On the success path, new_folio is already unlocked and can\nbe freed concurrently.  The trace_mm_khugepaged_collapse_file() is left\nwith a dangling folio pointer.\n\nSo using the folio_pfn() before dropping the reference, closing\nuse-after-free window.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142796": {
+                "cve_id": "CVE-2026-142796",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nmm/slab: sample slab_state once in kmem_cache_destroy()\n\nkmem_cache_release() tests slab_state >= FULL after kmem_cache_destroy()\nhas dropped slab_mutex and unlinked the cache, and for a\nSLAB_TYPESAFE_BY_RCU cache after rcu_barrier(). If slab_late_init() runs\nbefore that test it sets slab_state to FULL but skips the unlinked cache,\nwhich never got a sysfs entry, so sysfs_slab_release() calls kobject_put()\non a kobject that was never initialized:\n\n  WARNING: lib/kobject.c:734 at kobject_put+0x64/0x2c0, CPU#1: kworker/u8:3/55\n  kobject: '(null)' ((____ptrval____)): is not initialized, yet kobject_put() is being called.\n  refcount_t: underflow; use-after-free.\n  kobject_put+0x64/0x2c0\n  sysfs_slab_release+0xc/0x20\n  kmem_cache_destroy+0x104/0x1e0\n  bioset_exit+0x13c/0x1e0\n  disk_release+0x54/0x140\n  put_disk+0x18/0x40\n  floppy_async_init+0xbec/0xd10\n\nslab_state >= FULL asks whether the cache has a kobject, which cache\ncreation skips while slab_state <= UP. UP is the state just below FULL,\nso a false sample cannot skip a kobject_put() that was owed.\n\nSeen on sparc64 at boot, where the asynchronous floppy init tears down\nits bio slab while the late initcalls are running.\n\nSample slab_state once, under slab_mutex which slab_late_init() holds\nwhen it sets FULL, and use the result for both the unlink and the\nrelease.\n\nThe history of this problem dates back to v3.2:\n\n  Commit 69cb8e6b7c29 (\"slub: free slabs without holding locks\") in\n  v3.2 moved sysfs_slab_remove() outside slub_lock and introduced\n  a race condition between kmem_cache_destroy() and slab_sysfs_init().\n\n  Commit 945cf2b6199be (\"mm/sl[aou]b: Extract a common function for\n  kmem_cache_destroy\") in v3.7 accidentally closed the race while\n  extracting a common implementation for kmem_cache_destroy().\n\n  Commit 5413dfba88d6 (\"slub: drop mutex before deleting sysfs entry\")\n  in v3.8 re-opened the race by dropping slab_mutex around\n  sysfs_slab_remove() in __kmem_cache_shutdown(), to avoid a lockdep\n  splat between slab_mutex and the sysfs lock.\n\n  Commit 657dc2f97220 (\"slab: remove synchronous rcu_barrier() call in\n  memcg cache release path\") in v4.11 shifted from synchronous\n  rcu_barrier() to asynchronous RCU work for SLAB_TYPESAFE_BY_RCU caches.\n  That commit, again, accidentally closed the race by moving\n  sysfs_slab_release() to shutdown_cache(), but only for\n  !SLAB_TYPESAFE_BY_RCU caches because destruction of\n  SLAB_TYPESAFE_BY_RCU caches is done in an RCU work.\n\n  Commit 0495e337b703 (\"mm/slab_common: Deleting kobject in\n  kmem_cache_destroy() without holding slab_mutex/cpu_hotplug_lock\") in\n  v6.0 re-introduced the race for !SLAB_TYPESAFE_BY_RCU caches.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142799": {
+                "cve_id": "CVE-2026-142799",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ngenirq: Move interrupt thread exit_work object to irqaction\n\nirq_thread() registers irq_thread_dtor() as exit task_work using a\nstack-allocated callback_head.  On normal interrupt thread exit, this work\ngets cancelled and never runs.\n\nOn x86, an abnormal interrupt thread exit (e.g. handler oops) discards the\nstack, including the callback_head, while that callback_head is still\npending. By the time exit_task_work() runs, the stack memory formerly\nbacking callback_head is already clobbered.\n\n  irq_thread()                      <-- on_exit_work allocated\n    ** IRQ handler faults **\n    oops_end()\n      rewind_stack_and_make_dead()  <-- on_exit_work freed\n  make_task_dead()\n    do_exit(SIGSEGV)\n      ...\n      exit_shm()                    <-- on_exit_work clobbered\n      ...\n      exit_task_work()              <-- stack use-after-free\n        exit_shm()+0x30             <-- wild jump to return addr\n\nThus, a benign threaded IRQ oops (e.g. a NULL pointer deref) is\nturned into a wild jump. This is caught by kernel IBT:\n\n  ** first fault **\n  Oops: general protection fault, kernel NULL pointer dereference 0x3c0: 0000 [#1] SMP NOPTI\n  ...\n  ** second fault **\n  Missing ENDBR: exit_shm+0x30/0x1c0\n  kernel BUG at arch/x86/kernel/cet.c:133!\n  ...\n   ? task_work_run+0x5c/0x90\n   ? do_exit+0x209/0x460\n   ? rewind_stack_and_make_dead+0x16/0x20\n  ...\n  note: irq/165-AudioDS[1427] exited with irqs disabled\n  Fixing recursive fault but reboot is needed!\n\nFix this by storing the callback_head in struct irqaction.  The irqaction\nis only freed once irq_thread_dtor() finishes.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142800": {
+                "cve_id": "CVE-2026-142800",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nALSA: control: Fix UAF in snd_ctl_elem_add() on card disconnect\n\nA use-after-free can be triggered via SNDRV_CTL_IOCTL_ELEM_ADD when a\nUSB audio card is disconnected while an ELEM_ADD ioctl is in flight.\n\nThe reproducer parks the ioctl thread inside copy_from_user() using\nuserfaultfd, then tears down the USB device.  Unlike every other\nALSA control _user handler (ELEM_INFO, ELEM_READ, ELEM_WRITE, TLV_*),\nsnd_ctl_elem_add_user() never calls snd_power_ref_and_wait(), so the\nparked thread holds no power reference.  snd_card_disconnect() therefore\ncannot observe it via snd_power_sync_ref() and proceeds unimpeded:\n\n  1. card->shutdown is set to 1\n  2. device_del(&card->card_dev) drops the kobject reference on the\n     parent USB interface device (card->dev = &intf->dev)\n  3. The USB core drops its own reference and calls device_release(),\n     freeing the struct usb_interface, including the embedded struct\n     device that card->dev points to\n\nWhen the userfaultfd is resolved and the thread resumes,\nsnd_ctl_elem_add() acquires controls_rwsem without checking\ncard->shutdown and calls __snd_ctl_add_replace().  Because the\nreproducer pre-registered the same control, the CTL_ADD_EXCLUSIVE\npath calls dev_err(card->dev, ...) on the freed USB interface:\n\n  KASAN: slab-use-after-free Read in __dev_printk\n\nAdd a card->shutdown guard immediately after acquiring controls_rwsem\nin snd_ctl_elem_add().  At that point card->shutdown is guaranteed to\nbe stable: snd_card_disconnect() sets it before freeing the parent\ndevice, and it never transitions back to 0.  A thread that acquired\nthe lock before disconnect sees shutdown=0 and holds the write lock\nthrough the rest of the operation, preventing concurrent disconnect\nfrom proceeding past its own controls_rwsem-less shutdown=1 store\n(which happened earlier, outside the lock) from racing with dev_err().",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142804": {
+                "cve_id": "CVE-2026-142804",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ndriver core: take parent lock in async device attach\n\nFor device types with need_parent_lock set (only USB interfaces),\nprobe() must run with the parent device locked. A synchronous attach\nafter device_add() gets this from the caller, e.g.\nusb_set_configuration() holds the udev lock while adding interfaces.\n__device_attach_async_helper() runs the probe from an async worker\ninstead, where that lock isn't held, and only takes device_lock(dev).\n\nWith async probing enabled for the hub driver (e.g. driver_async_probe=*\nor driver_async_probe=hub), this races when a multi-TT hub is\nconfigured. For multi-TT hubs, hub_probe() calls\nusb_set_interface(hdev, 0, 1) to select the TT-per-port altsetting, and\nusb_set_interface() creates the endpoint devices of the interface a\nsecond time:\n\n  usb_set_configuration()           async worker\n    [udev locked]\n    device_add(intf)\n      queues the probe  ----------> __device_attach_async_helper()\n                                      [intf locked, udev not locked]\n                                      hub_probe()\n                                        usb_set_interface(hdev, 0, 1)\n    create_intf_ep_devs(intf)             create_intf_ep_devs(intf)\n\ncreate_intf_ep_devs() checks and sets intf->ep_devs_created without a\nlock of its own. If usb_set_configuration() has created ep_81 but not\nyet set the flag, usb_set_interface() skips removing the endpoint\ndevices of the old altsetting and creates ep_81 again. With a\nsynchronous probe, hub_probe() runs inside device_add() with the udev\nlock held, and usb_set_configuration() then finds ep_devs_created\nalready set.\n\nSingle-TT hubs don't call usb_set_interface() from hub_probe() and\ndon't show this warning, but their probe runs without the udev lock as\nwell.\n\nOn an i.MX8MM board with an onboard USB2514 hub this hit 11 of 100\nboots:\n\n  sysfs: cannot create duplicate filename '.../1-1/1-1:1.0/ep_81'\n  Call trace:\n   sysfs_warn_dup\n   usb_create_ep_devs\n   create_intf_ep_devs\n   usb_set_interface\n   hub_probe\n   usb_probe_interface\n   really_probe\n   __device_attach_async_helper\n   async_run_entry_fn\n\nIt also shows on v7.3-rc6 in QEMU, with dummy_hcd and a raw-gadget\nprogram emulating a multi-TT hub: re-authorizing the hub in a loop,\nwhile a SCHED_FIFO task preempts the writing task at random points for\n3 ms, hit the warning in 29 of 6000 iterations.\n\nTake the parent lock in __device_attach_async_helper() as well, like\n__driver_attach_async_helper() does, and move\n__device_driver_lock/unlock() up for that. With this the warning was\ngone in 300 boots on the board and in 6000 iterations in QEMU.\n\n[ johan: switch to async_schedule_dev_nocall() to avoid deadlock if\n         async_schedule_dev() runs synchronously when parent lock is\n\t held ]\n[ Fold the nested conditions into a single if statement; correct commit\n  message to mention \"device types\" rather than \"buses\" for\n  \"need_parent_lock\". - Danilo ]",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142805": {
+                "cve_id": "CVE-2026-142805",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ndriver core: fix parent lock use-after-free on USB disconnect\n\nUSB interfaces should be probed with their parent USB device lock held\nand the USB bus therefore sets the need_parent_lock bus flag so that\ndriver core takes the parent lock when needed.\n\nDriver core is only guaranteed to hold a reference to the parent device\nduring initial probe however and nothing prevents the device and its\nparent from being deregistered and the parent potentially freed, for\nexample, while iterating over devices in driver_attach() or\nbus_rescan_devices_helper().\n\nSince commit 524134d42231 (\"USB: don't cancel queued resets when\nunbinding drivers\") USB interfaces hold a reference to their parent USB\ndevice, but a parent hub may still go away while probing a USB device\n(e.g. via the drivers_probe sysfs interface). This can lead to a\nuse-after-free when taking the parent device lock before checking the\ndevice->p->dead flag of the device being probed.\n\nAs only USB interfaces actually need the parent lock, make the\nneed_parent_lock feature even more fine grained by making it a device\ntype rather than bus feature. By requiring that any users also make sure\nthat their devices hold a reference to their parents (like USB does),\ndriver core can lock a device and its parent without first checking if\nthe device has been deregistered.\n\nNote that this will also increase parallelism when using asynchronous\nprobe as USB devices connected to the same hub can now be probed in\nparallel.\n\n[ Fix mention of bus vs. device type in __device_driver_{un}lock().\n  - Danilo ]",
                 "severity": "UNKNOWN",
                 "status": "fixed",
                 "events": [
@@ -73124,11 +73362,137 @@
                     }
                 ]
             },
+            "CVE-2026-142809": {
+                "cve_id": "CVE-2026-142809",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nxfs: range-check bc_levels array access in scrub tracepoints\n\nLOLLM noticed xchk_btree()'s odd habit of passing cur->bc_nlevels to\nxchk_btree_ptr_ok when we're checking the pointer to the root block at\nthe start of the btree scan.  This enables us to skip checking the\npointer for an inode btree's root (since it doesn't have one) but\ndoesn't handle per-AG btrees quite correctly.  There isn't a problem for\n__xfs_btree_check_ptr itself, but the corruption tracepoint naively\nwalks off the end of bc_level[].  Fix that by adding a helper to do an\nimplicit range check.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
             "CVE-2026-142817": {
                 "cve_id": "CVE-2026-142817",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nfork: move the coredump and exec checks into create_io_thread()\n\nOnly a PF_USER_WORKER thread returns from get_signal() after a fatal\nsignal and can go on to create a thread. get_signal() sets PF_SIGNALED\nbefore it dumps core and before it lets a PF_USER_WORKER thread return.\nThat flags sticks.\n\nThe exec'ing thread itself is never signaled. But it doesn't need the check\nanyway as we moved cancellation of io_uring requests before de_thread().\ncreate_io_thread() is the only way a signaled thread creates another\none. vhost_task_create() is reached from ioctls alone.\n\nio_should_retry_thread() doesn't retry -EINTR, so io-wq callers give up\nthe same way they did when copy_process() refused.",
                 "severity": "HIGH",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142819": {
+                "cve_id": "CVE-2026-142819",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nkgdb: Fix buffer overflow in the qRcmd packet handler\n\ngdb_cmd_query() decodes the hex payload of a qRcmd packet (the GDB\n\"monitor\" command passthrough to kdb) into remcom_out_buffer and hands\nit to kdb_parse(). It sizes the decode with strlen() of the payload:\n\n\tint len = strlen(remcom_in_buffer + 6);\n\t...\n\tkgdb_hex2mem(remcom_in_buffer + 6,\n\t\t     remcom_out_buffer, len);\n\tlen = len / 2;\n\nkgdb_hex2mem() takes count as the number of bytes to produce and\ndecodes them in place at buf, reading and writing 2 * count bytes\nthere. len here is the hex character count, twice the decoded size,\nso the decode runs over 2 * len bytes at remcom_in_buffer + 6, off\nthe end of the buffer. On x86 BUFMAX is 1024, so a 256-byte monitor\ncommand (512 hex characters) overruns remcom_in_buffer during the\nin-place decode:\n\n  BUG: KASAN: global-out-of-bounds in kgdb_hex2mem+0x131/0x160\n  Read of size 1 at addr ffffffff8765ef05 by task sh/1\n  ...\n  kgdb_hex2mem+0x131/0x160\n  gdb_serial_stub+0x16d4/0x3170\n  kgdb_cpu_enter+0xb68/0x1520\n  ...\n  The buggy address belongs to the variable:\n   remcom_in_buffer+0x405/0x420\n\nHalve len before the call so kgdb_hex2mem() gets the decoded byte count.\nIt then reads the len hex characters already in remcom_in_buffer and\nwrites len / 2 bytes, all inside the buffer, and remcom_out_buffer holds\nthe same command as before.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142820": {
+                "cve_id": "CVE-2026-142820",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nkgdb: Fix buffer overflow in the 'm' packet handler\n\ngdb_cmd_memread() passes the length of the 'm' packet straight to\nkgdb_mem2hex(), which hex-encodes the reply into\nremcom_out_buffer[BUFMAX] without checking that the reply fits. A\nclient on the KGDB I/O console can ask for a read of any size, and\nthe hex encoding runs off the end of the buffer. kgdb_mem2hex() takes\nthat length as an int count, so 2^31 truncates to a negative value\nand copy_from_kernel_nofault() is handed buf + count as its\ndestination.\n\nOn x86 BUFMAX is 1024, so a read of 512 bytes overruns by the single\nbyte that terminates the hex string:\n\n  BUG: KASAN: global-out-of-bounds in kgdb_mem2hex+0x1dd/0x230\n  Write of size 1 at addr ffffffff87651780 by task sh/1\n  ...\n  The buggy address belongs to the variable:\n   remcom_out_buffer+0x400/0x420\n\nBounds check the length before the hex encoding:\n\n\t\tif (length > (BUFMAX - 1) / 2) {\n\t\t\terror_packet(remcom_out_buffer, -EINVAL);\n\t\t\treturn;\n\t\t}\n\ngdbstub_msg_write() already bounds the count it hex-encodes\nagainst BUFMAX. Reads over the limit never returned valid data,\nso an error reply loses nothing.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142821": {
+                "cve_id": "CVE-2026-142821",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/amdkfd: validate SRAT subtables before parsing\n\nThe KFD SRAT walker reads the first subtable length without checking\nthat a header is present and trusts subsequent lengths when accessing\nCPU and generic affinity records. Invalid firmware lengths can therefore\ncause out-of-bounds reads.\n\nValidate the table header, every generic subtable range, and each\nsupported typed record before reading its fields.\n\n(cherry picked from commit d76b655c98e8cc9e791b31502ad274f47dee2aae)",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142823": {
+                "cve_id": "CVE-2026-142823",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nbonding: fix out-of-bounds read of arp_ip_target\n\narp_ip_target is a module parameter array with BOND_MAX_ARP_TARGETS\nentries. In the loop parsing it in bond_check_params(), arp_ip_count is\nthe number of accepted targets, while i is the index into\narp_ip_target. Invalid and duplicate entries are skipped without\nbumping arp_ip_count, so bounding the loop with arp_ip_count lets i run\npast the end of arp_ip_target, e.g. 16 targets with one duplicate:\n\n  BUG: KASAN: global-out-of-bounds in bond_check_params.constprop.0+0x1148/0x1440\n  Read of size 8 at addr ffffffff96e9ee00 by task swapper/0/1\n  Call Trace:\n   <TASK>\n   dump_stack_lvl+0x91/0xf0\n   print_report+0xd1/0x630\n   kasan_report+0xf3/0x130\n   __asan_report_load8_noabort+0x14/0x30\n   bond_check_params.constprop.0+0x1148/0x1440\n   bonding_init+0x13/0xe0\n   do_one_initcall+0xe7/0x5b0\n   kernel_init_freeable+0xa91/0x1120\n   kernel_init+0x24/0x220\n   ret_from_fork+0x5b3/0x820\n   ret_from_fork_asm+0x1a/0x30\n   </TASK>\n\n  The buggy address belongs to the variable:\n   arp_ip_target+0x80/0xa0\n\nBound the loop with i instead. arp_ip_count never exceeds i, so it\nstays within BOND_MAX_ARP_TARGETS too.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142829": {
+                "cve_id": "CVE-2026-142829",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/amd/display: don't WARN when removing an unallocated MST payload\n\n[Why]\nOn an MST teardown that runs through the reset path\n(dcn31_reset_hw_ctx_wrap -> link_set_dpms_off -> deallocate_mst_payload),\nfill_dc_mst_payload_table_from_drm() is asked to remove a payload whose\nvcpi is not present in link->mst_stream_alloc_table and trips:\n\n  WARNING: .../amdgpu_dm_helpers.c:275 fill_dc_mst_payload_table_from_drm\n\nThis is a legitimate case, not an error: deallocate_mst_payload() can be\ncalled for a stream whose MST payload was never programmed into DC's\nHW-maintained table (a new stream created for a modeset whose enable\nnever completed, as already documented in deallocate_mst_payload()).\nThere is simply nothing to remove.\n\n[How]\nDrop the ASSERT and fall through to the fill loop, which rebuilds the\nallocation table from the remaining entries. The table ends up unchanged,\nwhich is correct: the payload being removed was never in it.\n\nNote the loop must not early-return here - the caller passes a zeroed\nproposed_table, so returning early would zero the whole link's table and\ndrop the other MST streams sharing the link.\n\n(cherry picked from commit 88a27f624dc0ebc14a7ab274a84d977ce8513cb6)",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142834": {
+                "cve_id": "CVE-2026-142834",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nPCI: Set supported_speeds in set_pcie_port_type()\n\nsparc64 and powerpc create PCI devices from the device tree in\nof_create_pci_dev(), which calls set_pcie_port_type() but not\npci_setup_device(). Since d2bd39c0456b, supported_speeds is only set in\npci_setup_device(), so it stays 0 for these devices.\n\npcie_get_speed_cap() then returns PCI_SPEED_UNKNOWN, the sysfs\n'max_link_speed' attribute reads \"Unknown\", and the failed link retraining\nquirk passes PCI_SPEED_UNKNOWN to pcie_set_target_speed(), which warns on a\nSPARC T7-1:\n\n  WARNING: drivers/pci/pcie/bwctrl.c:125 at pcie_set_target_speed+0x284/0x2e0\n\nSet supported_speeds in set_pcie_port_type(), which all three paths call.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142836": {
+                "cve_id": "CVE-2026-142836",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nALSA: cs46xx: fix unit mismatch in DSP code area bounds check\n\nins->code.offset and code->size are measured in 32-bit words, while\nDSP_CODE_BYTE_SIZE is the size of the DSP code area in bytes. The\ncheck ins->code.offset + code->size > DSP_CODE_BYTE_SIZE in\ncs46xx_dsp_load_module() therefore allowed up to four times more code\nthan the code area can hold.\n\nThe shadow buffer ins->code.data is allocated with\nkmalloc(DSP_CODE_BYTE_SIZE), i.e. it holds DSP_CODE_BYTE_SIZE/4\nwords. A firmware file with a code segment larger than\nDSP_CODE_BYTE_SIZE/4 words (28 KiB) passed the check and caused an\nout-of-bounds write in shadow_and_reallocate_code() and an\nout-of-bounds read in snd_cs46xx_download().\n\nCompare the sum in words against DSP_CODE_BYTE_SIZE/4 and cast it to\nu64 so that the sum cannot wrap for large code->size values.\n\nFound by Linux Verification Center (linuxtesting.org) with SVACE.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142838": {
+                "cve_id": "CVE-2026-142838",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nplatform/x86/amd/pmf: Fix power_supply refcount leak in amd_pmf_get_battery_prop()\n\npower_supply_get_by_name() takes a reference that is only dropped on\nthe error path. On success it leaks, five times per policy evaluation.\nUnregistering the battery later trips the use_cnt WARN_ON in\npower_supply_unregister() and never frees it.\n\nWhile here, return -ENODEV instead of an uninitialised 'value' when\nno battery matches, and stop at the first supply found rather than\nletting the last one in the table win.\n\nFound by reading the code. Fix and changelog drafted with Claude Code\n(Fable 5.1) and reviewed by hand. Compile-tested only (allmodconfig,\nW=1, sparse); not run on Smart PC hardware.",
+                "severity": "UNKNOWN",
                 "status": "fixed",
                 "events": [
                     {
@@ -73194,10 +73558,164 @@
                     }
                 ]
             },
+            "CVE-2026-142850": {
+                "cve_id": "CVE-2026-142850",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ncrypto: nx - validate 'ignore' before subtracting in decompress\n\nThe decompress() function subtracts the header-supplied `ignore` value\n(a u16 from the compressed stream) from `dlen` (the number of bytes\nproduced by the decompressor) without checking that ignore <= dlen.\n\nIf a caller decompresses a crafted buffer where `hdr->ignore` exceeds\nthe actual decompressed length, the subtraction wraps around to a\nnear-UINT_MAX value.  The subsequent memcpy() then copies gigabytes of\ndata past the destination buffer, causing an out-of-bounds kernel write.\n\nAdd a bounds check before the subtraction and return -EINVAL if the\nvalue is inconsistent.",
+                "severity": "HIGH",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142855": {
+                "cve_id": "CVE-2026-142855",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nASoC: sdw_utils: clear stale RT711 device reference on exit\n\nasoc_sdw_rt711_exit() drops the reference held in ctx->headset_codec_dev\nbut leaves the pointer populated. If the card cleanup path reaches the\nexit hook more than once after a failed or deferred probe, a later\ninvocation reuses the stale pointer and calls put_device() again,\nunderflowing the refcount and leading to oopses when later probe,\ndriver bind, or suspend paths walk the SoundWire bus after the device\nreference was released. Observed as boot- and suspend-time oopses on an\narm64 platform with an RT712 headset codec, reproducible\ndeterministically by repeated machine-driver probe cycling with the\ncodec drivers unloaded.\n\nClear the pointer after put_device() so repeated cleanup becomes a\nno-op, which also makes the existing NULL check at the top of the exit\nhook effective. This matches what commit 046173b98de3 (\"ASoC: sdw_utils:\nfix double put_device() on aggregated amps\") did for the aggregated amp\nreferences.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142858": {
+                "cve_id": "CVE-2026-142858",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nata: libata-scsi: abort multi-sector pass-through commands when multi_count is 0\n\nWhen an ATA_12, ATA_16, or ATA_32 pass-through command with a\nmulti-sector PIO command opcode (ATA_CMD_READ_MULTI,\nATA_CMD_WRITE_MULTI, ATA_CMD_READ_MULTI_EXT, ATA_CMD_WRITE_MULTI_EXT, or\nATA_CMD_WRITE_MULTI_FUA_EXT) is submitted via SG_IO on a device where\nmultiple-sector mode is not configured (dev->multi_count == 0),\nata_scsi_pass_thru() currently logs a warning and still dispatches the\ntaskfile. When the DRQ interrupt fires, ata_pio_sectors() triggers\nWARN_ON_ONCE(qc->dev->multi_count == 0) and computes\nnsect = min((qc->nbytes - qc->curbytes) / qc->sect_size, 0) = 0, failing\nto transfer any sectors:\n\n  ata1.00: invalid multi_count 1 ignored\n  WARNING: drivers/ata/libata-sff.c:666 at ata_pio_sectors+0x27d/0x300\n  Call Trace:\n   <IRQ>\n   ata_sff_hsm_move+0x211/0x22e0\n   __ata_sff_port_intr+0x1c8/0x520\n   ata_bmdma_port_intr+0xa1/0x5b0\n   ata_bmdma_interrupt+0x1f5/0x550\n\nPer ACS-3 section 7.12.7.21, if IDENTIFY DEVICE word 59 bit 8 is cleared\nto zero (multi_count == 0) and a READ MULTIPLE or WRITE MULTIPLE command\nis received without a preceding successful SET MULTIPLE MODE command, the\ndevice returns command aborted (ABRT). Per the SAT specification, an ABRT\nerror translates to the ABORTED COMMAND sense key with NO ADDITIONAL SENSE\nINFORMATION (0x00, 0x00).\n\nFail multi-sector taskfile commands in ata_scsi_pass_thru() with\nata_scsi_set_sense(dev, scmd, ABORTED_COMMAND, 0, 0) when\ndev->multi_count == 0.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142864": {
+                "cve_id": "CVE-2026-142864",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nmptcp: fix MP_CAPABLE token migration when cloning reqsk\n\nTCP request migration clones pending request sockets with\ninet_reqsk_clone().  For MPTCP MP_CAPABLE requests this byte-copies the\ntoken_node hlist state into the clone even though the token table still\nnames the original request, and the following warning can be seen:\n\n  WARNING: net/mptcp/token.c:364 at mptcp_token_destroy_request+0x2b0/0x330, CPU#2: swapper/2/0\n  CPU: 2 UID: 0 PID: 0 Comm: swapper/2 Not tainted 7.2.0-rc5-00353-gc27e36054537 #10 PREEMPT(full)\n  RIP: 0010:mptcp_token_destroy_request (net/mptcp/token.c:364 (discriminator 1))\n  Call Trace:\n   <IRQ>\n   subflow_v4_req_destructor (net/mptcp/subflow.c:694)\n   __reqsk_free (net/ipv4/inet_connection_sock.c:906)\n   reqsk_timer_handler (include/net/request_sock.h:137 net/ipv4/inet_connection_sock.c:1147)\n   call_timer_fn (kernel/time/timer.c:1748)\n\nMove token request ownership from the original request to the clone under\nthe token bucket lock.  Make mptcp_token_accept() and\nmptcp_token_destroy_request() re-check token_node under the same lock and\ntreat an already moved or removed request as a normal race instead of\nwarning.  This also keeps token bucket chain_len accounting balanced.\n\nIf a passive MP_CAPABLE socket cannot claim the token, destroy the\nprovisional MPTCP socket and let the subflow fall back rather than\ninstalling a socket with mismatched token ownership.  Mark that path as a\npassive handshake fallback so MPCapableFallbackACK records the downgrade.\n\nIf the speculative clone later loses the inet_ehash_insert() ownership\narbitration, the original request may find that its token was already moved\nand fall back to plain TCP.  The clone destructor then releases the token\nreservation and keeps chain_len balanced.  This trades an exceptionally\nrare fallback for eliminating the warning and persistent accounting drift.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
             "CVE-2026-142866": {
                 "cve_id": "CVE-2026-142866",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nmd/raid5: fix NULL pointer dereference in raid5_free_percpu\n\nIf cpuhp_state_add_instance() fails in raid5_alloc_percpu() (e.g., the\nstartup callback raid456_cpu_up_prepare fails due to an allocation\nfailure), conf->node is never added to the cpuhp instance list and\nits pprev remains NULL (from kzalloc initialization).\n\nWhen setup_conf() then jumps to abort, free_conf() calls\nraid5_free_percpu(), which checks conf->percpu (non-NULL, since it was\nallocated before the cpuhp failure) and proceeds to call\ncpuhp_state_remove_instance().  This calls hlist_del() on the unhashed\nnode, which dereferences node->pprev (NULL), causing a kernel panic.\n\nGuard the removal with hlist_unhashed_lockless() so that the cpuhp\ninstance is only removed if it was actually added.  The lockless variant\nuses READ_ONCE() for the pprev read, which is safe here because the\nactual removal is synchronized by cpuhp_state_mutex inside\ncpuhp_state_remove_instance().",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142867": {
+                "cve_id": "CVE-2026-142867",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nACPI: SBS: Fix NULL pointer dereference on allocation failure\n\nacpi_sbs_probe() jumps to the common error path when kzalloc_obj()\nfails, but platform_set_drvdata() is only called after the allocation\nsucceeds.\n\nThe error path calls acpi_sbs_remove(), which retrieves the unset\ndriver data and dereferences the resulting NULL pointer when locking\nsbs->lock, causing a NULL pointer dereference.\n\nReturn -ENOMEM directly when the allocation fails, since no resources\nhave been initialized at that point and there is nothing to clean up.\n\nThis issue was found by manual code inspection.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142868": {
+                "cve_id": "CVE-2026-142868",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\naio: prevent eventfd/epoll recursion on poll\n\naio_poll_wake() can complete a keyed poll request inline while the\nprovider waitqueue lock is held.  If the polled file is an epoll instance\nand the AIO result eventfd is watched by that same instance, signaling the\nresult can feed back into epoll and try to take the provider waitqueue lock\nagain.\n\nFor example, a timerfd wake can follow this path:\n\n  timerfd -> ep_poll_callback -> aio_poll_wake -> aio_complete\n          -> eventfd_signal -> ep_poll_callback -> ep_poll_safewake\n\nThe second ep_poll_safewake() recursively acquires ep->poll_wait.lock.\neventfd_signal_allowed() does not prevent this because the wake chain did\nnot begin in eventfd, so the task's eventfd recursion bit is still clear\nwhen aio_poll_wake() decides to complete inline.\n\nAn unprivileged process can construct this graph and make a CPU spin on the\nrecursive lock.  DEBUG_SPINLOCK reports \"BUG: spinlock recursion\", and\nlockdep reports the same epoll waitqueue lock as both held and requested.\n\nAlways defer eventfd-backed poll completions through the existing\naio_poll_put_work() path.  At this point the request has already been\ndetached from the waitqueue and active request list, so the work item can\npublish the completion after the provider callback releases its lock.\nPoll completions without a result eventfd remain inline.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142869": {
+                "cve_id": "CVE-2026-142869",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nassoc_array: don't lose objects when a shortcut is split on a word boundary\n\nWhen assoc_array_insert_mid_shortcut() splits a shortcut at level diff,\nthe new shortcut in front of the split, new_s0, gets the first\nround_up(diff, ASSOC_ARRAY_KEY_CHUNK_SIZE) bits of the old shortcut's\nindex key, and the bits from diff onwards are then cleared from its\nlast word:\n\n\tblank = ULONG_MAX << (diff & ASSOC_ARRAY_KEY_CHUNK_MASK);\n\tnew_s0->index_key[keylen - 1] &= ~blank;\n\nWhen diff is a multiple of ASSOC_ARRAY_KEY_CHUNK_SIZE, the shift is 0,\nblank is all ones, and the whole last word is cleared, although all of\nit lies below diff.  A walk then compares the key it is looking for\nagainst that zeroed word, takes the shortcut to point elsewhere, and\nevery object below it can no longer be found.\n\nassoc_array_insert_into_terminal_node() trims a new shortcut's key the\nsame way, and only when the level is not a multiple of the chunk size.\nDo the same here.\n\nFound by a userspace build of the array with a test that inserts, in\norder, string keys whose first word is their length and the rest their\nbytes.  The 102nd key split a shortcut at bit 256, and 76 of the keys\nalready in the array could no longer be found; AddressSanitizer also\nreported assoc_array_walk() reading a word past the end of a shortcut's\nindex key.  With this change the test passes, and AddressSanitizer and\nUndefinedBehaviorSanitizer report nothing.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142874": {
+                "cve_id": "CVE-2026-142874",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/amd/display: Reset DET of HUBPs without a plane before outstanding updates\n\n[WHY]\nDC asserts with:\nWARNING: dc/hubbub/dcn401/dcn401_hubbub.c at dcn401_program_compbuf_segments\nCall Trace:\n<TASK>\ndcn401_program_outstanding_updates+0x36/0x60 [amdgpu]\nhwss_process_outstanding_hw_updates+0x33/0x40 [amdgpu]\ncommit_planes_for_stream+0x171f/0x1ff0 [amdgpu]\ndc_update_state_execute+0xaa/0x170 [amdgpu]\ndc_update_planes_and_stream+0x42/0x70 [amdgpu]\namdgpu_dm_atomic_commit_tail+0x16a9/0x4020 [amdgpu]\ncommit_tail+0xc3/0x1b0 [drm_kms_helper]\n\nThe DET left by the VBIOS on a HUBP without a plane can be larger than\nthe DET planned for the new state. The compbuf is sized for the planned\nDET, so DET + compbuf can exceed the CRB size. Programming the compbuf\nthen triggers the ASSERT and sets CONFIG_ERROR in hardware.\n\n[HOW]\nRelease the DET of HUBPs without a plane before the compbuf is\nprogrammed.\n\nAdd hwss_reset_unused_det() and call it in the commit and flip paths,\nto cover both seamless and non-seamless boots.\n\n(cherry picked from commit c93f6fc7175b445ba3b7c85a1fc31e4e4951bbc9)",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142875": {
+                "cve_id": "CVE-2026-142875",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/amdgpu: stop the schedulers before preparing the GPU reset\n\namdgpu_device_halt_activities() only stops the ring schedulers after\namdgpu_amdkfd_pre_reset() and amdgpu_userq_pre_reset(). With a hung MES\nevery REMOVE_QUEUE in amdgpu_userq_pre_reset() waits for its timeout, so\nthe schedulers keep pushing jobs to the hardware for seconds after the\nreset has started:\n\n  GPU reset begin!. Source:  6\n  MES failed to respond to msg=REMOVE_QUEUE fence_wait_ret=528494 status=0x0\n  WARNING: amdgpu_device.c:928 at amdgpu_device_skip_hw_access+0x73/0x90 [amdgpu]\n  Workqueue: sdma0 drm_sched_run_job_work [gpu_sched]\n  Call Trace:\n   amdgpu_mm_wdoorbell64+0x20/0x70 [amdgpu]\n   sdma_v6_0_ring_set_wptr+0xa6/0x180 [amdgpu]\n   amdgpu_ring_commit+0x5b/0xa0 [amdgpu]\n   amdgpu_ib_schedule+0x64a/0x8f0 [amdgpu]\n   amdgpu_job_run+0xa2/0x220 [amdgpu]\n   drm_sched_run_job_work+0x10c/0x300 [gpu_sched]\n\nStop the schedulers of all devices in the reset list first. None of the\npreparation steps needs them, and jobs submitted meanwhile simply wait\nuntil amdgpu_device_sched_resume().\n\n(cherry picked from commit ea55250ab5594032541c455e1b84e8a7c15a2ba4)",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142876": {
+                "cve_id": "CVE-2026-142876",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/amdgpu/userq: wait for GPU reset before mapping or unmapping queues\n\nThe user queue map and unmap helpers talk to the MES, but only the\ncreate path holds reset_domain->sem around them. The eviction, restore,\ndestroy and suspend paths can submit to the MES while a GPU reset is in\nprogress:\n\n  WARNING: amdgpu_device.c:928 at amdgpu_device_skip_hw_access+0x73/0x90 [amdgpu]\n  Workqueue: events amdgpu_eviction_fence_suspend_worker [amdgpu]\n  Call Trace:\n   amdgpu_mm_wdoorbell64+0x20/0x70 [amdgpu]\n   mes_v11_0_ring_set_wptr+0x71/0x80 [amdgpu]\n   amdgpu_ring_commit+0x5b/0xa0 [amdgpu]\n   mes_v11_0_submit_pkt_and_poll_completion.constprop.0+0x207/0x520 [amdgpu]\n   mes_v11_0_remove_hw_queue+0xd9/0x100 [amdgpu]\n   mes_userq_unmap+0xc3/0x140 [amdgpu]\n   amdgpu_userq_unmap_helper+0x67/0x280 [amdgpu]\n   amdgpu_userq_evict+0x52/0xf0 [amdgpu]\n   amdgpu_eviction_fence_suspend_worker+0x55/0xe0 [amdgpu]\n\nTake the semaphore for read in the helpers instead, around both the MES\ncall and the queue state check and update. The reset changes the queue\nstate from amdgpu_userq_pre_reset()/post_reset(), so every caller now\nwaits for a running reset and acts on the state it left behind.\n\n(cherry picked from commit e6a8b8588f43bd4d7054ac47cccc35f56ad2df90)",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142879": {
+                "cve_id": "CVE-2026-142879",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nmm/migrate: snapshot the source nid before the misplaced migration\n\nA successful migration frees the source folio before the promotion\ncounter update, so the folio_nid() read there operates on a freed\nfolio \u2014 which may already have been reallocated. It happens to work\ntoday, as Zi explained:\n\n  : Strictly speaking, it can be seen as a benign UAF. It works, because\n  : 1. folio->flags happens to be the same as page->flags,\n  : 2. folio/page nid is stored in the ->flags and never changed.\n  :\n  : In memdesc world, after a folio is freed, I assume folio->flags would be\n  : zeroed since struct folio is freed and calling folio_nid() on a freed\n  : folio would give a bogus result (yeah, it can be mitigated by not\n  : zeroing node field and each node has its own struct folio pool, but that\n  : makes folio_nid() implementation dependent).\n\nand Matthew explained further:\n\n  : once struct folio is separately allocated, it's a UAF.  It could be\n  : recycled to a different NID or maybe the slab containing the folio could\n  : be freed (assuming we're not holding the RCU read lock at this point in\n  : migration, and I don't see why we would be).\n\nA separate concern is memory hot-removal.  With memory-tiering mode\nenabled, successful migration can release the source before the\npromotion-accounting folio_nid() read.  If the task is preempted there,\nan otherwise-free source block can be offlined and removed first.  On\nthe x86 path, removal can unmap the source's vmemmap, so the later read\ncan fault.  The snapshot avoids that read.",
                 "severity": "UNKNOWN",
                 "status": "fixed",
                 "events": [
@@ -73222,10 +73740,38 @@
                     }
                 ]
             },
+            "CVE-2026-142885": {
+                "cve_id": "CVE-2026-142885",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nxfs: check for buffer overruns when examining local/remote xattr entries\n\nLOLLM noticed that the xattr scrub and repair code can walk off the end\nof the buffer if the xattr entry record starts so close to the end of\nthe buffer that there's not even space for the entry structure itself.\nStrengthen the bounds checking here.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
             "CVE-2026-142888": {
                 "cve_id": "CVE-2026-142888",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\neth: bnxt: resize Rx head buffers when rx-copybreak changes\n\nSince rx-copybreak became configurable, bnxt_set_ring_params() sizes\nthe head buffers to fit at least rx_copybreak bytes, and the copybreak\npath in bnxt_copy_data() syncs rx_copybreak bytes of the head buffer.\nbnxt_set_tunable() however only updates bp->rx_copybreak, and nothing\non the open path recalculates the ring parameters. After raising\nrx-copybreak the head buffers keep their old size until some other\nsetting changes, and bnxt_copy_data() syncs past their end, into the\nnext buffer in the page or past the end of the page:\n\n  DMA-API: bnxt_en 0000:01:00.0: device driver tries to sync DMA memory it has not allocated [device address=0x00000002aa210c40] [size=1024 bytes]\n  WARNING: kernel/dma/debug.c:1162 at check_sync+0x577/0x1eb0, CPU#22: swapper/22/0\n  Call Trace:\n   <IRQ>\n   debug_dma_sync_single_for_cpu+0x66/0x90\n   bnxt_copy_data+0x12f/0x290\n   bnxt_rx_pkt+0x24ea/0x50f0\n   __bnxt_poll_work+0x42c/0xc00\n   bnxt_poll_p5+0x579/0x17a0\n   __napi_poll+0x8b/0x2c0\n   net_rx_action+0x58f/0xbb0\n\nHere the head buffers were still sized for the 640B HDS threshold,\nfour 1kB buffers per page, while rx-copybreak was raised to 1024.\nWithout coherent DMA or with swiotlb the oversized sync can corrupt\na neighboring buffer owned by the device or by an skb.\n\nThe device must be down for rx-copybreak to change, so recalculate the\nring parameters right away, like bnxt_set_ringparam() does.\n\nHit while testing patch 1, tested on BCM57504 - boot; set rx-copybreak\nto 1024 with the link down (CONFIG_DMA_API_DEBUG); ifup.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142891": {
+                "cve_id": "CVE-2026-142891",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nnvme-loop: don't BUG() if a scan runs beside a reset\n\nA reset sets queue_count to 1 while it destroys the I/O queues and\ncounts it back up when the new ones are made, and it doesn't stop the\nscan work. A new namespace found in that window trips the check in\nnvme_loop_init_hctx() for every hctx but the first:\n\n  kernel BUG at drivers/nvme/target/loop.c:224!\n   nvme_loop_init_hctx+0x7d/0x80\n   __blk_mq_realloc_hw_ctxs+0x3af/0xa80\n   nvme_alloc_ns+0x1a2/0x22f0\n\nThe check protects nothing. ctrl->queues has nr_io_queues + 1 entries\nfor the life of the controller, the tag set never has more hardware\nqueues than that, and nvme_loop_queue_rq() rejects requests until the\ncontroller is live again.\n\nRemove it.",
                 "severity": "UNKNOWN",
                 "status": "fixed",
                 "events": [
@@ -73250,10 +73796,122 @@
                     }
                 ]
             },
+            "CVE-2026-142895": {
+                "cve_id": "CVE-2026-142895",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nmaple_tree: fix maple_range_64 crashes in RCU mode\n\nPatch series \"maple_tree: fix maple_range_64 crashes in RCU mode\", v3.\n\nThe patch series fixes two RCU destroy path issues on maple_range_64\nnodes.  Both arising from the fact that a maple_range_64 node repurposes\nthe last slot to hold metadata when the node is not full.  Patch 1\naddresses the issues, and patch 2 adds a test used to catch them.\n\nCurrently there is no in-tree user of maple_range_64 nodes in RCU mode. \nAll in-tree users of MT_FLAGS_USE_RCU also set MT_FLAGS_ALLOC_RANGE which\nmakes the internal nodes maple_arange_64.\n\nBelow is the minimal reproducer used during debugging:\n\nstatic DEFINE_MTREE(tree);\nstatic int __init maple_fix_init(void)\n{\n        unsigned long i, j;\n\n        for (i = 10; i < 4000; i++) {\n                mt_init_flags(&tree, MT_FLAGS_USE_RCU);\n\n                for (j = 0; j < i; j++) {\n                        mtree_insert_range(&tree, j * 10, j * 10 + 9,\n                                        xa_mk_value(j), GFP_KERNEL);\n                }\n\n                mtree_destroy(&tree);\n                rcu_barrier();\n        }\n        return 0;\n}\n\nThe splat for the first issue addressed by the first patch is shown below.\nmt_clear_meta() runs after the slots have been rewritten with raw\npointers by mte_dead_leaves(), so it cannot recognize a valid last pointer\nbecause the type information is stripped.  On my 64-bit LE machine, it\nclears bytes 248 and 249 of the maple_range_64 which are the two least\nsignificant bytes of the last pointer.  The lowest byte is already zero,\nsince nodes are 256-byte aligned, but zeroing byte 249 corrupts the\npointer.\n\nKASAN catches it as a double-free, because that corrupted pointer happens\nto land on a node that was freed previously.  The splat appears at 226\ninsertions in the reproducer.  This is when the tree has a full root node\non a 64-bit build.\n\n  ==================================================================\n  BUG: KASAN: double-free in mt_free_walk+0x138/0x3a0\n  Free of addr ffff0000f3d40000 by task swapper/2/0\n  [...]\n  Call trace:\n   [...]\n   kmem_cache_free_bulk+0x5b8/0xc18\n   mt_free_walk+0x138/0x3a0\n   rcu_core+0x5d0/0x1638\n   rcu_core_si+0x18/0x30\n   [...]\n\n  Allocated by task 1218:\n   [...]\n   kmem_cache_alloc_from_sheaf_noprof+0xa8/0x2f0\n   dst_setup+0x210/0x630\n   mas_wr_split+0x568/0x26e0\n   mas_wr_store_entry+0x98c/0x1de0\n   mas_insert.isra.0+0x3d0/0x5d8\n   mtree_insert_range+0xec/0x1c8\n   maple_fix_init+0x94/0xff8 [maple_fix_obj]\n   [...]\n\n  Freed by task 0:\n   [...]\n   __kasan_slab_free+0x88/0xb8\n   __rcu_free_sheaf_prepare+0x94/0x360\n   rcu_free_sheaf+0x30/0x138\n   rcu_core+0x5d0/0x1638\n   rcu_core_si+0x18/0x30\n   [...]\n\n  The buggy address belongs to the object at ffff0000f3d40000\n   which belongs to the cache maple_node of size 256\n  The buggy address is located 0 bytes inside of\n   256-byte region [ffff0000f3d40000, ffff0000f3d40100)\n\n  [...]\n  Memory state around the buggy address:\n   ffff0000f3d3ff00: fc fc fc fc fc fc fc fc fc fc fc fc fc fc fc fc\n   ffff0000f3d3ff80: fc fc fc fc fc fc fc fc fc fc fc fc fc fc fc fc\n  >ffff0000f3d40000: fa fb fb fb fb fb fb fb fb fb fb fb fb fb fb fb\n                     ^\n   ffff0000f3d40080: fb fb fb fb fb fb fb fb fb fb fb fb fb fb fb fb\n   ffff0000f3d40100: fc fc fc fc fc fc fc fc fc fc fc fc fc fc fc fc\n  ==================================================================\n\nThe second issue fixed in the first patch is in the mt_free_walk().\nmt_free_walk() descends by checking if the corresponding slot[offset]\nentry is non-zero. In a maple_range_64 node that has\nMAPLE_RANGE64_SLOTS-1 valid pointers to child nodes, all slots will be\nnon-zero, since the last slot holds the metadata. Thus, mte_dead_walk()\ndereferences the metadata as if it were a node and hits the\nnull-ptr-deref as shown in the splat below.\n\nAfter fixing the first issue, the reproducer reaches this case at 316\n---truncated---",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142896": {
+                "cve_id": "CVE-2026-142896",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ntls: avoid field-spanning write when copying crypto info\n\ndo_tls_setsockopt_conf() copies the cipher-specific part of the crypto\ninfo to crypto_info + 1, where crypto_info points at the 4-byte info\nmember of union tls_crypto_context. When optval is a kernel sockptr,\ncopy_from_sockptr_offset() is a memcpy(), and FORTIFY_SOURCE bounds the\ndestination by that member:\n\n  [    6.948348] memcpy: detected field-spanning write (size 52) of single field \"dst\" at include/linux/sockptr.h:49 (size 0)\n  [    6.948480] WARNING: include/linux/sockptr.h:49 at tls_setsockopt+0x9b2/0xa30, CPU#1: init/1\n  [    7.001355] Call Trace:\n  [    7.003146]  do_sock_setsockopt+0xb0/0x190\n  [    7.003975]  __sys_setsockopt+0x76/0xc0\n  [    7.005368]  do_syscall_64+0xda/0x4b0\n\ntls_setsockopt() gets a kernel sockptr whenever a cgroup setsockopt BPF\nprogram is attached, even one that leaves the option alone, because\n__cgroup_bpf_run_filter_setsockopt() passes optval on in a kernel\nbuffer. With a no-op program on the root cgroup, a plain TLS_TX\nsetsockopt() with AES-GCM-256 triggers the warning above on an x86_64\nbuild with CONFIG_FORTIFY_SOURCE.\n\nCopy into the union at offset sizeof(struct tls_crypto_info) instead.\ncrypto_ctx already points at the right union for both the first set\nand the TLS 1.3 rekey (tmp) case, and the address is unchanged.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
             "CVE-2026-142898": {
                 "cve_id": "CVE-2026-142898",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nibmveth: step past bad RX correlators instead of spinning or oopsing\n\nibmveth_poll() mishandles a bad RX correlator from PHYP in two ways.\n\nIf harvest fails or ibmveth_rxq_get_buffer() returns NULL, poll\nbreaks out without advancing the ring and restarts on the same slot\nforever. For an out-of-range correlator it also fires a WARN_ON() and\nschedules a reset each pass, but the reset is queued on that CPU and\nnever runs, and the CPU stalls RCU, so RTNL holders hang too. This\ndates from the first commit in Fixes:, which turned the BUG_ON()s\nhere into WARN_ON() plus a reset.\n\nThe range check also accepts a correlator naming an inactive buffer\npool (pools 2 and 3 by default), whose skbuff array is NULL, so the\nlookup dereferences NULL in softirq. Pools became inactive with the\nsecond commit in Fixes:.\n\nValidate the correlator in one helper that also rejects a pool with\nno skbuff array. On a bad slot, advance the ring, count the drop in\nrx_dropped and still schedule the reset, which rebuilds the pools.\nThe slot has moved, so stay in the budget loop and count it in\nframes_processed. Breaking out would complete NAPI, re-arm, and\nnapi_schedule() with budget left. When the final check finds more\nwork, queue the NAPI and return instead of going back to\nrestart_poll: after napi_complete_done() the NAPI is no longer this\ncall's, and with threaded NAPI and busy polling the kthread can\nalready be polling it on another CPU. frames_processed is below\nbudget there, so busy_poll_stop() does not queue it a second time.\nMask the interrupt before queueing, as ibmveth_interrupt() does;\nmasking after napi_schedule() could land after that kthread has\nfinished and unmasked, leaving RX masked with nothing scheduled.\n\nDrop a frame whose offset + length does not fit the pool buffer:\ncopybreak would read past the RX buffer and skb_put() would BUG().\nAlso drop one shorter than an Ethernet header, which eth_type_trans()\nwould read past. Read the correlator once per slot and use that value\nfor the lookup, the bound and the harvest.\n\nThe base driver never checked frame bounds, and they have not been\nseen in the field, so they have no Fixes: tag of their own. The tags\nbelow are for the correlator hang.\n\nThe correlator comes from PHYP, and with the ring advancing a burst\nof bad slots would WARN once per slot (and panic with\npanic_on_warn), so use a ratelimited netdev_err() instead. Also free\nthe rx_copybreak skb if harvest fails there.\n\nAdd a KUnit case for harvest advancing on errors and extend the\nexisting cases to an inactive pool. Run against the unfixed driver,\nwith the calls changed back to its signatures, the first fails and\nthe others oops.\n\nFound in review of the ibmveth multi-queue RX series (the frame bound by\nthe Sashiko review of v2 of this series) and confirmed by code\ninspection and the KUnit cases above. Hitting either correlator bug\nneeds PHYP to return a bad correlator, so neither was reproduced on\nhardware. Tested with KUnit on qemu pseries (ppc64le), and on a POWER10\nLPAR with a ping flood and MTU changes under traffic. No kernel\nselftests cover ibmveth.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142900": {
+                "cve_id": "CVE-2026-142900",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nHID: wacom: fix wacom_intuos_irq NULL pen_input deref\n\nCurrently, wacom_intuos_irq() passes the parent of wacom_wac's\npen_input to the dev_dbg() in the unknown report path. However,\npen_input can be NULL on interfaces without a pen, causing a\nNULL pointer dereference.\n\nGet the HID device from the enclosing struct wacom and use hid_dbg()\ninstead.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142903": {
+                "cve_id": "CVE-2026-142903",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nALSA: vmaster: Protect follower lookup and setup\n\nA control selected by snd_ctl_add_followers() must remain alive until\n_snd_ctl_add_follower() has copied it and installed its wrapper. The\nlookup returns a raw pointer without retaining the control, and neither\nthe short-lived list lookup lock nor the fast lookup protects later use.\n\nIf a kernel client adds followers to a live virtual master while another\nclient removes or replaces a published follower, the following order is\npossible, with the card and master kept alive:\n\n  Follower setup                      Control removal\n  snd_ctl_add_followers()\n    snd_ctl_find_id_mixer()\n      return follower\n                                      snd_ctl_remove()\n                                        down_write(controls_rwsem)\n                                        __snd_ctl_remove()\n                                          unlink follower\n                                          snd_ctl_free_one(follower)\n                                        up_write(controls_rwsem)\n    _snd_ctl_add_follower()\n      read follower->count\n\nRemoval completes after lookup returns and before setup reads the\ncontrol. Since setup holds neither controls_rwsem nor a reference, the\ncount read and subsequent control copies can access freed memory.\n\nHold controls_rwsem for writing across the lookup and follower setup.\nThis prevents removal or replacement from freeing the selected control\nuntil wrapper installation is complete. Write ownership also excludes\ncontrol callbacks while setup changes the callback and private fields.\n\nKASAN report as below:\n\n    BUG: KASAN: slab-use-after-free in _snd_ctl_add_follower+0x452/0x520\n    Read of size 4 at addr ffff888107957d50 by task loadmodule/491\n\n    CPU: 3 UID: 0 PID: 491 Comm: loadmodule Tainted: G           O        7.2.0-rc6-pmb-bt-functional-v1+ #1 PREEMPT(lazy)\n    Tainted: [O]=OOT_MODULE\n    Hardware name: QEMU Ubuntu 24.04 PC v2 (i440FX + PIIX, arch_caps fix, 1996), BIOS 1.16.3-debian-1.16.3-2 04/01/2014\n    Call Trace:\n     <TASK>\n     dump_stack_lvl+0x93/0xd0\n     print_report+0xce/0x630\n     ? _snd_ctl_add_follower+0x452/0x520\n     ? srso_alias_return_thunk+0x5/0xfbef5\n     ? __virt_addr_valid+0x20d/0x410\n     ? _snd_ctl_add_follower+0x452/0x520\n     kasan_report+0xe0/0x110\n     ? _snd_ctl_add_follower+0x452/0x520\n     _snd_ctl_add_follower+0x452/0x520\n     snd_ctl_add_followers+0x153/0x2b0\n     ? srso_alias_return_thunk+0x5/0xfbef5\n     ? __pfx_snd_ctl_add_followers+0x10/0x10\n     ? __might_fault+0x135/0x190\n     ? srso_alias_return_thunk+0x5/0xfbef5\n     ? __might_fault+0x14e/0x190\n     ? __pfx_fixture_write+0x10/0x10 [pmbd_vmaster_fixture]\n     fixture_write+0x174/0x1f0 [pmbd_vmaster_fixture]\n     ? __pfx_fixture_write+0x10/0x10 [pmbd_vmaster_fixture]\n     ? __pfx___might_resched+0x10/0x10\n     proc_reg_write+0x1fb/0x2d0\n     vfs_write+0x25a/0x1010\n     ? __pfx_proc_reg_write+0x10/0x10\n     ? kmem_cache_free+0x242/0x580\n     ? __pfx_vfs_write+0x10/0x10\n     ? srso_alias_return_thunk+0x5/0xfbef5\n     ? putname+0x93/0xe0\n     ? srso_alias_return_thunk+0x5/0xfbef5\n     ? do_sys_openat2+0x12a/0x1b0\n     ? __pfx_do_sys_openat2+0x10/0x10\n     ksys_write+0x111/0x200\n     ? __pfx_ksys_write+0x10/0x10\n     ? irqentry_exit+0xbe/0x820\n     ? srso_alias_return_thunk+0x5/0xfbef5\n     do_syscall_64+0x115/0x6a0\n     entry_SYSCALL_64_after_hwframe+0x77/0x7f\n    RIP: 0033:0x7f0b835a9687\n    Code: 48 89 fa 4c 89 df e8 58 b3 00 00 8b 93 08 03 00 00 59 5e 48 83 f8 fc 74 1a 5b c3 0f 1f 84 00 00 00 00 00 48 8b 44 24 10 0f 05 <5b> c3 0f 1f 80 00 00 00 00 83 e2 39 83 fa 08 75 de e8 23 ff ff ff\n    RSP: 002b:00007ffc82ea0360 EFLAGS: 00000202 ORIG_RAX: 0000000000000001\n    RAX: ffffffffffffffda RBX: 00007f0b83517780 RCX: 00007f0b835a9687\n    RDX: 0000000000000005 RSI: 0000564f8a21d074 RDI: 0000000000000003\n    RBP: 0000000000000003 R08: 0000000000000000 R09: 0000000000000000\n    R10: 000000\n---truncated---",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142904": {
+                "cve_id": "CVE-2026-142904",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nveth: clear rx queue hint in veth_xmit\n\nWith more tx queues on one end of a veth pair than rx queues on the\nother, and RPS or generic XDP enabled on the receiving end, we get:\n\n    veth1 received packet on queue 2, but number of RX queues is 2\n    WARNING: net/core/dev.c:5212 at get_rps_cpu+0x560/0x1360\n    Call Trace:\n     <TASK>\n     netif_rx_internal+0x1af/0x4c0\n     __netif_rx+0x99/0x350\n     veth_xmit+0x713/0xca0\n     dev_hard_start_xmit+0x166/0x5f0\n     __dev_queue_xmit+0x1797/0x42d0\n     ip_finish_output2+0xa34/0x1f40\n     __ip_finish_output+0x510/0x7e0\n     ip_finish_output+0x2f/0x320\n     ip_output+0x17a/0x3f0\n     ip_send_skb+0x1bc/0x220\n     ......\n\nEasy to hit with \"ethtool -L veth0 tx 4\", \"ethtool -L veth1 rx 2\",\nrps_cpus set on veth1 and a few flows sent over the pair [1].\n\nveth_xmit() uses skb->queue_mapping to pick the peer rq, but never\nclears it before veth_forward_skb(), so the rx side still sees the tx\nqueue index. Everything on the rx side that goes through\nskb_get_rx_queue(), like get_rps_cpu() and netif_get_rxqueue() for\ngeneric XDP, takes it as a recorded rx queue and warns once it is out\nof range.\n\nClear it before handing the skb to the peer:\n\n- It is the tx queue index of this device, it says nothing about the\n  rx queue of the peer.\n\n- The two sides don't even agree on the encoding. The tx side stores\n  the index as is, the rx side stores index + 1 so that 0 can mean\n  \"not recorded\". So tx queue k is read back as rx queue k - 1, and\n  tx queue 0 as \"not recorded\".\n\n- Commit 710ad98c363a (\"veth: Do not record rx queue hint in\n  veth_xmit\") already decided that veth should not pass any queue\n  hint to the peer. There is no tx->rx queue mapping to preserve, so\n  nothing is lost by clearing it.\n\nOn NETDEV_TX_BUSY the skb goes back to the qdisc, which looks up the\ntxq from skb->queue_mapping to decide when to retry, so restore it\nthere, next to the existing __skb_push().\n\n[1]: https://lore.kernel.org/netdev/156834bb-8e40-496e-9443-9d515fa18eab@linux.dev/",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142906": {
+                "cve_id": "CVE-2026-142906",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nBluetooth: MGMT: Reject quality report requests during unregister\n\nA quality report request must not call a driver callback after its\nmodule text has been released. hci_mgmt_cmd() holds an hci_dev reference\nthrough set_exp_feature(), but that reference only preserves the device\nallocation. set_quality_report_func() takes req_lock and invokes\nhdev->set_quality_report without checking HCI_UNREGISTER.\n\nThis is unsafe when a SET_EXP_FEATURE request for an Intel controller\nwould change HCI_QUALITY_REPORT and is delayed before taking req_lock\nwhile the controller is removed. With btintel_pcie and btintel built as\nmodules and no other btintel dependents, the following order is\npossible:\n\n  Management request                Removal and module unload\n  ------------------                -------------------------\n  hci_mgmt_cmd(): retain hdev\n                                    hci_unregister_dev():\n                                      set HCI_UNREGISTER\n                                      remove hdev from lookup\n                                      close under req_lock\n                                      release req_lock\n                                    btintel_pcie_remove(): return\n                                    unload btintel_pcie, then btintel\n  set_quality_report_func():\n    take req_lock\n    call hdev->set_quality_report\n\nWhen the request resumes after btintel unload, the indirect call targets\nreleased module text and can cause an instruction-fetch page fault. The\nclose operation serializes with a running callback but does not prevent\na delayed management handler from invoking it afterwards.\n\nCheck HCI_UNREGISTER immediately after acquiring the existing req_lock\nand return MGMT_STATUS_INVALID_INDEX via the common unlock path. If\nunregister passed its close section first, the request now rejects the\nremoved controller before accessing the callback. If the request passes\nthe check first, hci_dev_do_close() must wait for req_lock until the\ncallback has returned, so unregister cannot finish before the use.\n\nOops report as below:\n\n    BUG: unable to handle page fault for address: ffffffffc0408e10\n    #PF: supervisor instruction fetch in kernel mode\n    #PF: error_code(0x0010) - not-present page\n    PGD 80a9067 P4D 80a9067 PUD 80ab067 PMD 0\n    Oops: Oops: 0010 [#1] SMP KASAN NOPTI\n    CPU: 1 UID: 0 PID: 439 Comm: btmgmt Tainted: G           O        7.2.0-rc6-pmb-bt-functional-v1+ #1 PREEMPT(lazy)\n    Tainted: [O]=OOT_MODULE\n    Hardware name: QEMU Ubuntu 24.04 PC v2 (i440FX + PIIX, arch_caps fix, 1996), BIOS 1.16.3-debian-1.16.3-2 04/01/2014\n    RIP: 0010:0xffffffffc0408e10\n    Code: Unable to access opcode bytes at 0xffffffffc0408de6.\n    RSP: 0018:ffff888110927838 EFLAGS: 00010293\n    RAX: 0000000000000000 RBX: 1ffff11022124f0c RCX: ffffffff85b1a1b6\n    RDX: ffff888117511d00 RSI: 0000000000000001 RDI: ffff888117598000\n    RBP: ffff888110927950 R08: 0000000000000001 R09: 0000000000000001\n    R10: ffffffff893d3057 R11: ffff888117511d00 R12: ffff888117598000\n    R13: 0000000000000001 R14: ffffffffc0408e10 R15: ffff888117599970\n    FS:  00007f15453f2040(0000) GS:ffff8881fd852000(0000) knlGS:0000000000000000\n    CS:  0010 DS: 0000 ES: 0000 CR0: 0000000080050033\n    CR2: ffffffffc0408de6 CR3: 000000010b832005 CR4: 0000000000770ef0\n    PKRU: 55555554\n    Call Trace:\n     <TASK>\n     ? set_quality_report_func+0x232/0x660\n     ? __pfx_set_quality_report_func+0x10/0x10\n     ? pmbd_gate_maybe+0x47/0x60\n     ? srso_alias_return_thunk+0x5/0xfbef5\n     ? pmbd_probe_hit_cookie+0xe7/0x1c0\n     ? srso_alias_return_thunk+0x5/0xfbef5\n     ? pmbd_probe_hit_cookie+0xee/0x1c0\n     set_exp_feature+0xf7/0x260\n     ? set_exp_feature+0xf7/0x260\n     ? hci_sock_sendmsg+0x12b2/0x2400\n     ? __pfx_hci_sock_sendmsg+0x10/0x10\n     ? srso_alias_return_thunk+0x5/0xfbef5\n     ? selinux_socket_sendmsg+0x160/0x280\n     ? sock_write_iter+0x4c0/0x550\n     ? __pfx_hci_sock\n---truncated---",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142907": {
+                "cve_id": "CVE-2026-142907",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nBluetooth: L2CAP: hold chan in l2cap_ecred_conn_rsp()\n\nl2cap_chan_del() calls l2cap_chan_put() to drop the conn->chan_l\nreference.  If this was the last reference, UAF follows.\n\nl2cap_ecred_conn_rsp() iterates chan_l list and calls l2cap_chan_del()\non some members, without holding chan reference.\n\nFix by holding refcount while using chan after l2cap_chan_del().\n\nSince orig is looked up by dcid provided by remote, it's also possible\norig == chan, so reference needs to be held also after orig use.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142909": {
+                "cve_id": "CVE-2026-142909",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nALSA: vmaster: Serialize hook registration with control callbacks\n\nAn HDA virtual-master hook must have its private argument initialized\nbefore a control callback can invoke it. snd_hda_add_vmaster_hook()\ninstalls the trampoline through snd_ctl_add_vmaster_hook(), which stores\nmaster->hook before master->hook_private_data without serialization.\n\nWhen a codec with a vmaster mute hook binds to an already registered\ncard, snd_hda_gen_build_controls() publishes and initializes the Master\nPlayback Switch before installing the hook. A native write that changes\nthe switch can then run in the following order:\n\n  1. The codec bind path publishes and initializes the master control in\n     __snd_hda_add_vmaster(), then calls snd_hda_add_vmaster_hook().\n  2. The hook setter stores master->hook, but has not yet stored its\n     private argument.\n  3. SNDRV_CTL_IOCTL_ELEM_WRITE takes controls_rwsem and calls\n     master_put() while the setter remains between those stores.\n  4. master_put() sees the callback and invokes vmaster_hook() with a\n     NULL argument. The trampoline dereferences it before the setter\n     can complete publication.\n\nThe write lock held by snd_ctl_elem_write() does not exclude the hook\nsetter, so this can cause a NULL pointer dereference. Take the same\ncontrols_rwsem for writing inside snd_ctl_add_vmaster_hook() so the\ncallback and its argument are installed together with respect to\nnative control callbacks. Pass the card into the helper and update\nthe HDA caller, keeping the lock in the ALSA core. Release it when\nregistration returns, before the caller synchronizes the hook.\n\nKASAN report as below:\n\n    Oops: general protection fault, probably for non-canonical address 0xdffffc0000000001: 0000 [#1] SMP KASAN NOPTI\n    KASAN: null-ptr-deref in range [0x0000000000000008-0x000000000000000f]\n    CPU: 1 UID: 0 PID: 499 Comm: alsa-vmaster-tr Not tainted 7.2.0-rc6-pmb-bt-functional-v1+ #1 PREEMPT(lazy)\n    Hardware name: QEMU Ubuntu 24.04 PC v2 (i440FX + PIIX, arch_caps fix, 1996), BIOS 1.16.3-debian-1.16.3-2 04/01/2014\n    RIP: 0010:vmaster_hook+0x35/0xb0\n    Code: f5 53 48 89 fb 48 83 ec 08 e8 57 f0 9a fc eb 50 e8 50 f0 9a fc 48 8d 7b 08 48 b8 00 00 00 00 00 fc ff df 48 89 fa 48 c1 ea 03 <80> 3c 02 00 75 59 48 8d 7b 10 48 8b 43 08 48 ba 00 00 00 00 00 fc\n    RSP: 0018:ffff888117647cd0 EFLAGS: 00010212\n    RAX: dffffc0000000000 RBX: 0000000000000000 RCX: ffffffff84e9ff50\n    RDX: 0000000000000001 RSI: 0000000000000000 RDI: 0000000000000008\n    RBP: 0000000000000001 R08: 0000000000000001 R09: 0000000000000001\n    R10: ffffffff89427457 R11: ffff888115ad1d00 R12: ffffffff84e9ff30\n    R13: ffff888114943ca0 R14: 0000000000000000 R15: 0000000000000001\n    FS:  00007fe8167b3780(0000) GS:ffff88826b7e3000(0000) knlGS:0000000000000000\n    CS:  0010 DS: 0000 ES: 0000 CR0: 0000000080050033\n    CR2: 0000557c8c2842a8 CR3: 000000011579f005 CR4: 0000000000770ef0\n    PKRU: 55555554\n    Call Trace:\n     <TASK>\n     master_put+0x20e/0x2b0\n     snd_ctl_elem_write+0x37f/0x5e0\n     snd_ctl_ioctl+0x997/0xdd0\n     ? __pfx_snd_ctl_ioctl+0x10/0x10\n     ? srso_alias_return_thunk+0x5/0xfbef5\n     ? selinux_file_ioctl+0xaa/0x280\n     ? __pfx_snd_ctl_ioctl+0x10/0x10\n     __x64_sys_ioctl+0x163/0x1d0\n     do_syscall_64+0x115/0x6a0\n     entry_SYSCALL_64_after_hwframe+0x77/0x7f\n    RIP: 0033:0x7fe8168c291b\n    Code: 00 48 89 44 24 18 31 c0 48 8d 44 24 60 c7 04 24 10 00 00 00 48 89 44 24 08 48 8d 44 24 20 48 89 44 24 10 b8 10 00 00 00 0f 05 <89> c2 3d 00 f0 ff ff 77 1c 48 8b 44 24 18 64 48 2b 04 25 28 00 00\n    RSP: 002b:00007fffab0cb150 EFLAGS: 00000246 ORIG_RAX: 0000000000000010\n    RAX: ffffffffffffffda RBX: 0000000000000003 RCX: 00007fe8168c291b\n    RDX: 00007fffab0cb310 RSI: 00000000c4c85513 RDI: 0000000000000003\n    RBP: 00007fffab0cb310 R08: 0000000000000000 R09: 0000000000000000\n    R10: 0000000000000000 R11: 0000000000000246 R12: 0000000000000001\n    R13: 00007fff\n---truncated---",
                 "severity": "UNKNOWN",
                 "status": "fixed",
                 "events": [
@@ -73278,6 +73936,62 @@
                     }
                 ]
             },
+            "CVE-2026-142913": {
+                "cve_id": "CVE-2026-142913",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nALSA: pcm: Protect delay DMA sync against concurrent HW_FREE\n\nA PCM DMA buffer must remain allocated until explicit DMA synchronization\nfinishes. snd_pcm_delay() calls snd_pcm_dma_buffer_sync() after dropping\nthe stream lock, without participating in the buffer-access exclusion\nused by HW_FREE.\n\nWith a managed NONCONTIG buffer requiring explicit sync, HW_PARAMS can\nallocate a separate runtime descriptor when the requested ring exceeds\nthe preallocation. In PREPARED state with mmap_count zero, concurrent\nHWSYNC and HW_FREE calls on the same open PCM file can interleave:\n\n1. HWSYNC checks the state in snd_pcm_delay() under the stream lock and\n   releases that lock.\n2. The sync helper fetches runtime->dma_buffer_p and enters\n   snd_dma_noncontig_sync() with that descriptor.\n3. HW_FREE takes the negative buffer-access count, checks PREPARED under\n   the stream lock, releases the lock, and frees the DMA allocation and\n   dynamic descriptor through snd_pcm_lib_free_pages().\n4. The sync callback resumes and reads the freed descriptor.\n\nThe stream lock does not cover the allocation's release, and the sync\noperation has no positive buffer-access count to prevent it. The stale\nread causes a use-after-free in snd_dma_noncontig_sync(). DELAY uses the\nsame snd_pcm_delay() path.\n\nTake a positive buffer-access count before checking the state and keep it\nuntil the DMA sync finishes, as the transfer and mmap paths already do.\nHW_FREE then returns -EBUSY while this access is active. If a buffer\nwriter has already entered, snd_pcm_delay() returns -EBUSY before using\nthe buffer. Keep the sync outside the stream lock and balance the count\non the state-error path as well.\n\nKASAN report as below:\n\n    BUG: KASAN: slab-use-after-free in snd_dma_noncontig_sync+0x295/0x310 [snd_pcm]\n    Read of size 4 at addr ffff888108f58584 by task pcm-uaf-fixture/487\n\n    CPU: 1 UID: 0 PID: 487 Comm: pcm-uaf-fixture Not tainted 7.2.0-rc6-pmb-alsa-functional-v2+ #1 PREEMPT(lazy)\n    Hardware name: QEMU Ubuntu 24.04 PC v2 (i440FX + PIIX, arch_caps fix, 1996), BIOS 1.16.3-debian-1.16.3-2 04/01/2014\n    Call Trace:\n     <TASK>\n     dump_stack_lvl+0x93/0xd0\n     print_report+0xce/0x630\n     ? snd_dma_noncontig_sync+0x295/0x310 [snd_pcm]\n     ? srso_alias_return_thunk+0x5/0xfbef5\n     ? __virt_addr_valid+0x20d/0x410\n     ? snd_dma_noncontig_sync+0x295/0x310 [snd_pcm]\n     kasan_report+0xe0/0x110\n     ? snd_dma_noncontig_sync+0x295/0x310 [snd_pcm]\n     ? __pfx_snd_dma_noncontig_sync+0x10/0x10 [snd_pcm]\n     snd_dma_noncontig_sync+0x295/0x310 [snd_pcm]\n     ? __pfx_snd_dma_noncontig_sync+0x10/0x10 [snd_pcm]\n     snd_dma_buffer_sync+0xc9/0x110 [snd_pcm]\n     snd_pcm_delay+0x3bd/0x550 [snd_pcm]\n     snd_pcm_common_ioctl+0x1e7/0x3aa0 [snd_pcm]\n     ? srso_alias_return_thunk+0x5/0xfbef5\n     ? do_vfs_ioctl+0x1f5/0x1280\n     ? __pfx_do_vfs_ioctl+0x10/0x10\n     ? ioctl_has_perm.constprop.0.isra.0+0x34f/0x500\n     ? __pfx_snd_pcm_common_ioctl+0x10/0x10 [snd_pcm]\n     ? srso_alias_return_thunk+0x5/0xfbef5\n     snd_pcm_ioctl+0x76/0xb0 [snd_pcm]\n     ? __pfx_snd_pcm_ioctl+0x10/0x10 [snd_pcm]\n     __x64_sys_ioctl+0x163/0x1d0\n     do_syscall_64+0x115/0x6a0\n     entry_SYSCALL_64_after_hwframe+0x77/0x7f\n    RIP: 0033:0x7f1cae7ab91b\n    Code: 00 48 89 44 24 18 31 c0 48 8d 44 24 60 c7 04 24 10 00 00 00 48 89 44 24 08 48 8d 44 24 20 48 89 44 24 10 b8 10 00 00 00 0f 05 <89> c2 3d 00 f0 ff ff 77 1c 48 8b 44 24 18 64 48 2b 04 25 28 00 00\n    RSP: 002b:00007ffe12d544f0 EFLAGS: 00000246 ORIG_RAX: 0000000000000010\n    RAX: ffffffffffffffda RBX: 0000000000000004 RCX: 00007f1cae7ab91b\n    RDX: 0000000000000000 RSI: 0000000000004122 RDI: 0000000000000003\n    RBP: 00000000000001ee R08: 0000000000000073 R09: 00000000ffffffff\n    R10: 0000000000000000 R11: 0000000000000246 R12: 0000000000000003\n    R13: 0000000000000001 R14: 00005584f32b1398 R15: 00005584f32b2ce8\n     </TASK>\n\n    Allocated by task 487:\n     kasan_sa\n---truncated---",
+                "severity": "HIGH",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142915": {
+                "cve_id": "CVE-2026-142915",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nALSA: timer: Pin the module for userspace timer controllers\n\nThe static snd_utimer_ids IDA must remain live until a userspace timer\ncontroller has returned its ID. However, snd_utimer_fops has no owner,\nso anon_inode_getfd() does not take a reference to snd-timer for the\ncontroller file.\n\nWith CONFIG_SND_TIMER=m and CONFIG_SND_UTIMER=y, userspace can create a\ncontroller with SNDRV_TIMER_IOCTL_CREATE and close the native timer\nfile. If no timer instances or dependent modules retain snd-timer,\nordinary module unload can then overlap the controller's final release:\n\n  Controller final release              Module unload\n  snd_utimer_release()\n    snd_utimer_free()\n      snd_timer_free(): unlink provider\n      snd_utimer_put_id()\n        enter ida_free()\n                                        delete_module()\n                                          alsa_timer_exit()\n                                          free_module(): free MOD_DATA\n        access snd_utimer_ids.xa\n\nThe provider is already absent from snd_timer_free_all() when unload\nruns. Neither register_mutex nor the IDA's lock keeps module storage\nresident through the remaining IDA access. That access can therefore\nuse freed module data and fault while acquiring the XArray lock, as\nshown in the Oops below.\n\nSet snd_utimer_fops.owner to THIS_MODULE so anonymous-file creation\ntakes the existing module reference. The VFS drops it only after\nsnd_utimer_release() returns, keeping the IDA resident through\nida_free() and preventing ordinary unload during that interval.\n\nOops report as below:\n\n    BUG: unable to handle page fault for address: fffffbfff80480af\n    #PF: supervisor read access in kernel mode\n    #PF: error_code(0x0000) - not-present page\n    PGD 1a7ff6067 P4D 1a7ff6067 PUD 1a7ff2067 PMD 100ad6067 PTE 0\n    Oops: Oops: 0000 [#1] SMP KASAN NOPTI\n    CPU: 0 UID: 0 PID: 485 Comm: alsa-utimer-fix Tainted: G           O        7.2.0-rc6-pmb-bt-functional-v1+ #1 PREEMPT(lazy)\n    Tainted: [O]=OOT_MODULE\n    Hardware name: QEMU Ubuntu 24.04 PC v2 (i440FX + PIIX, arch_caps fix, 1996), BIOS 1.16.3-debian-1.16.3-2 04/01/2014\n    RIP: 0010:kasan_byte_accessible+0x15/0x30\n    Code: 00 00 0f 1f 00 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 0f 1f 40 d6 48 b8 00 00 00 00 00 fc ff df 48 c1 ef 03 48 01 c7 <0f> b6 07 3c 07 0f 96 c0 e9 69 f1 2b ff 66 66 2e 0f 1f 84 00 00 00\n    RSP: 0018:ffff88811a457c48 EFLAGS: 00010086\n    RAX: dffffc0000000000 RBX: ffffffffc0240578 RCX: 0000000000000000\n    RDX: 0000000000000000 RSI: ffffffff861f111c RDI: fffffbfff80480af\n    RBP: ffffffffc0240578 R08: 0000000000000001 R09: 0000000000000000\n    R10: ffffffff891cc057 R11: ffff88811531ba00 R12: ffffffff861f111c\n    R13: 0000000000000000 R14: 0000000000000000 R15: 0000000000000000\n    FS:  00007ff190ff7780(0000) GS:ffff8881fda2a000(0000) knlGS:0000000000000000\n    CS:  0010 DS: 0000 ES: 0000 CR0: 0000000080050033\n    CR2: fffffbfff80480af CR3: 0000000116890003 CR4: 0000000000770ef0\n    PKRU: 55555554\n    Call Trace:\n     <TASK>\n     __kasan_check_byte+0x13/0x50\n     lock_acquire+0x113/0x2f0\n     ? __pfx_pmbd_probe_hit_cookie+0x10/0x10\n     ? lock_release+0xc8/0x280\n     ? srso_alias_return_thunk+0x5/0xfbef5\n     _raw_spin_lock_irqsave+0x3c/0x60\n     ? ida_free+0xd4/0x2b0\n     ida_free+0xd4/0x2b0\n     ? __pfx_ida_free+0x10/0x10\n     ? srso_alias_return_thunk+0x5/0xfbef5\n     ? __pfx_locks_remove_file+0x10/0x10\n     ? __fput+0x39f/0xa60\n     ? fput_close_sync+0xff/0x200\n     ? __pfx_fput_close_sync+0x10/0x10\n     ? dnotify_flush+0x22/0x4b0\n     ? __x64_sys_close+0x8c/0xf0\n     ? do_syscall_64+0x115/0x6a0\n     ? entry_SYSCALL_64_after_hwframe+0x77/0x7f\n     </TASK>\n    Modules linked in: snd(O) [last unloaded: snd_timer(O)]\n    CR2: fffffbfff80480af\n    ---[ end trace 0000000000000000 ]---",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142917": {
+                "cve_id": "CVE-2026-142917",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nALSA: hda: Use linked list for jack table\n\nSo far we've used snd_array infrastructure for managing the\nhda_jack_tbl elements, but it turned out that this may lead to a UAF\nwhen a different order of destruction procedure is applied; namely,\neach hda_jack_tbl object creates a snd_jack object and sets the\nprivate_data pointing to the hda_jack_tbl, and private_free to release\nit.  It looks harmless, but since snd_array may reallocate the whole\ntable at growing, the formerly referred jack pointer may become stale.\n\nFortunately, currently there is no call pattern that triggers this\nissue, so it's only hypothetical, but we should address it in anyway.\n\nThere are several ways to address this, and at this time, we rather\nredesign the hda_jack_tbl allocations: instead of snd_array(), do a\nnormal kmalloc() + linked list.  There will be more kmalloc calls than\nthe original code, but as the number of jacks are usually at most\nhandful, it must not be a problem.  This change allows us the\npersistent jack pointer, so no stale pointer access can happen any\nlonger.\n\nThis also fixes another reported issue about the stale jack pointer\nreference in snd_hda_jack_tbl_new(), too.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142921": {
+                "cve_id": "CVE-2026-142921",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\npowerpc/interrupt: Use early_radix_enabled() in NMI real-mode guard\n\nradix_enabled() uses a jump label which is only valid after\nsetup_feature_keys() is called. Before that point, on a pSeries\nhash guest, early_check_vec5() clears MMU_FTR_TYPE_RADIX in\ncur_cpu_spec->mmu_features, but the jump label has not yet been patched,\nso radix_enabled() incorrectly returns true.\n\nThe dangerous usage window where it goes wrong in early_setup():\n\n    early_setup:\n        configure_exceptions();\n        <exceptions can happen now, and handler enter/exit can be invoked>\n        <those could use radix_enabled(), which returns stale true>\n        setup_feature_keys();\n        <jump labels set up; post this it is safe to use radix_enabled()>\n\nIf an NMI occurs in this window, !radix_enabled() evaluates to false in\nDEFINE_INTERRUPT_HANDLER_NMI. The handler fails to skip NMI entry in real\nmode and attempts to access memory outside the Real Mode Area (RMA),\nhanging the boot.\n\nSince common interrupt wrappers do not have the context of early or late,\nusing early_radix_enabled() is the safer option. It does a plain bitmask\ncheck against cur_cpu_spec->mmu_features and is correct at all times.\n\nConsole logs from a pSeries HASH guest showing values across boot stages:\n\n[    0.000000] DEBUG: after early_init_devtree: early_radix_enabled=0 radix_enabled=1 (mismatch means NMI real-mode check is unsafe!)\n[    0.000000] DEBUG: after configure_exceptions (DANGEROUS WINDOW): early_radix_enabled=0 radix_enabled=1\n[    0.000000] DEBUG: after setup_feature_keys (jump labels initialized): early_radix_enabled=0 radix_enabled=0 (should now match!)\n[    0.057124] DEBUG: post secondary CPU bringup: early_radix_enabled=0 radix_enabled=0 (should match!)\n\nConsole logs from a RADIX guest showing values across boot stages:\n\n[    0.000000] DEBUG: after early_init_devtree: early_radix_enabled=1 radix_enabled=1 (mismatch means NMI real-mode check is unsafe!)\n[    0.000000] DEBUG: after configure_exceptions (DANGEROUS WINDOW): early_radix_enabled=1 radix_enabled=1\n[    0.000000] DEBUG: after setup_feature_keys (jump labels initialized): early_radix_enabled=1 radix_enabled=1 (should now match!)\n[    0.057016] DEBUG: post secondary CPU bringup: early_radix_enabled=1 radix_enabled=1 (should match!)\n\nAdd the missing #include <asm/mmu.h> in alphabetical order since\nearly_radix_enabled() is declared there.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
             "CVE-2026-142923": {
                 "cve_id": "CVE-2026-142923",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
@@ -73292,10 +74006,80 @@
                     }
                 ]
             },
+            "CVE-2026-142926": {
+                "cve_id": "CVE-2026-142926",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nmd/raid5: give the io_unit slab caches per-array names\n\nBoth raid5 log backends create their io_unit slab cache per array but\nname it after the struct:\n\n\tppl_conf->io_kc = KMEM_CACHE(ppl_io_unit, 0);\n\tlog->io_kc      = KMEM_CACHE(r5l_io_unit, 0);\n\nKMEM_CACHE() passes the stringified type as the cache name, so every\narray that enables PPL or attaches a journal asks for a cache called\n\"ppl_io_unit\" or \"r5l_io_unit\".  With two such arrays live at the same\ntime the second one trips kmem_cache_sanity_check():\n\n  kmem_cache of name 'ppl_io_unit' already exists\n  WARNING: mm/slab_common.c:112 at __kmem_cache_create_args+0xae/0x460\n   ppl_init_log+0x285/0x1310 drivers/md/raid5-ppl.c:1363\n   log_init drivers/md/raid5-log.h:138 [inline]\n   raid5_change_consistency_policy+0x255/0x740 drivers/md/raid5.c:9141\n   consistency_policy_store+0x7f/0x230 drivers/md/md.c:5883\n   md_attr_store+0x3b7/0x640 drivers/md/md.c:6158\n\nwhich is reachable by any user that can write \"ppl\" to\nmd/consistency_policy on two arrays, and equally by assembling two\njournalled arrays.  The cache is created and destroyed correctly on\nevery path, so this is a name collision only - duplicate names confuse\nslabtop and /proc/slabinfo, which is what the check is there to catch.\n\nBuild the name from the array instead, the way grow_stripes() already\ndoes for the stripe_head cache in this driver, and fall back to the\nmddev pointer for dm-raid where mdname() is the constant \"mdX\".  The\nbuffer is sized like conf->cache_name[] because mdname() can return up\nto DISK_NAME_LEN bytes.\n\nThe explicit size/align arguments keep what KMEM_CACHE() expanded to,\nso object layout does not change.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142927": {
+                "cve_id": "CVE-2026-142927",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nACPI: glue: Carry out companion lookup under bus_type_sem\n\nWhen acpi_device_notify() looks up an ACPI companion for the given\ndevice, it invokes callbacks from struct acpi_bus_type() without\nsynchronization which may lead to a use-after-free if the driver\nmodule containing those callbacks is unloaded at the same time.\n\nAddress this by holding bus_type_sem throughout the entire ACPI\ncompanion lookup and the execution of the .setup() callback in\nstruct acpi_bus_type (if present) instead of dropping the semaphore\n(prematurely) after finding a matching struct acpi_bus_type.\n\nFor this purpose, rename acpi_get_bus_type() to acpi_companion_lookup(),\nmake it return a struct acpi_device pointer, and move the relevant code\nfrom acpi_device_notify() to it.\n\nAlso notice that the only case in which the .bind() callback from an\nACPI scan handler may need to be invoked is when the given device is\na platform one, so adjust acpi_device_notify() accordingly and drop\nthe \"done\" label that is not used any more from it.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
             "CVE-2026-142929": {
                 "cve_id": "CVE-2026-142929",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nUSB: usbmon: fix null-ptr-deref in mon_bus_remove() when mon_bus_init() fails\n\nWhen mon_bus_init() fails to allocate the mon_bus struct, it returns\nwithout setting ubus->mon_bus, so mbus->mon_bus remains NULL.\nmon_bus_add() intentionally ignores this failure because the USB core\ndoes not require monitoring to be established for normal operation.\nHowever, when the HCD is later removed, usb_remove_hcd() fires the\nUSB_BUS_REMOVE notifier which calls mon_bus_remove(), it dereferences\nubus->mon_bus without checking for NULL, causing a null-ptr deference.\n\nFix this by adding a NULL check for mbus at the top of mon_bus_remove().\nIf mon_bus_init() failed, ubus->mon_bus is NULL, meaning the bus was\nnever tracked by the monitor, so there is nothing to clean up and\nreturning early is correct.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142930": {
+                "cve_id": "CVE-2026-142930",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nwifi: ath12k: fix stale skb pointers after aligned TX payload shift\n\nath12k_wifi7_dp_tx() caches hdr, eth, and skb_cb from the skb before\ncalling ath12k_dp_tx_align_payload(). That function may shift skb->data\nin place (when headroom or tailroom is sufficient) or reallocate the\nbuffer entirely via skb_realloc_headroom(), freeing the original skb.\nIn either case hdr, eth, and skb_cb are left pointing into stale memory.\n\nAfter alignment, only hdr is refreshed, leaving eth and skb_cb stale.\nskb_cb is written immediately after (storing DMA addresses), and eth is\nre-read on every TCL ring retry via the tcl_ring_sel goto, so both\naccesses are use-after-free or stale-pointer bugs depending on which\nalignment path was taken.\n\nRefresh eth (conditionally, to preserve the encap-mode distinction) and\nskb_cb alongside hdr after ath12k_dp_tx_align_payload() returns, so all\nthree point into the live skb for all subsequent accesses.\n\nIssue found during code review, compile tested only.",
+                "severity": "HIGH",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142931": {
+                "cve_id": "CVE-2026-142931",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nirqchip/gic-v3-its: Don't WARN on LPI free allocation failure\n\nfree_lpi_range() cannot give LPIs back to the allocator without\nallocating a struct lpi_range to describe the freed range, so it\nreturns -ENOMEM (its only failure mode) when that allocation fails,\nand its_lpi_free() turns this into a WARN_ON().\n\nsyzbot triggers the WARN_ON() by injecting a slab allocation failure\non device teardown, which with panic_on_warn becomes a panic:\n\n  WARNING: drivers/irqchip/irq-gic-v3-its.c:2251 at its_msi_teardown+0x3a4/0x424\n   its_msi_teardown+0x3a4/0x424\n   msi_remove_device_irq_domain+0x16c/0x27c\n   msi_device_data_release+0x38/0x9c\n\nThe failure is transient and the consequence benign: the freed range\nis simply never returned to the allocator. This does not warrant a\nWARN_ON() backtrace, so log a rate-limited error instead.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142932": {
+                "cve_id": "CVE-2026-142932",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrivers/base/node: fix UAF on device_register() failure\n\nnode_init_node_access() frees the access node with kfree() if\ndevice_register() fails. After device_register() the embedded device is\ninitialized and must be released with put_device() so that\nnode_access_release() can free it.",
                 "severity": "UNKNOWN",
                 "status": "fixed",
                 "events": [
@@ -73338,6 +74122,90 @@
                 "cve_id": "CVE-2026-142936",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nquota: initialize dquot cache before mounting rootfs\n\nOn some systems, a tmpfs backed rootfs is extensively used throughout\nsystem's lifecycle. tmpfs quotas are needed to limit per user rootfs\nusage. However, booting with CONFIG_TMPFS_QUOTA=y, an initramfs, no root=\nand \"initramfs_options=usrquota\" panics at boot:\n\n  BUG: kernel NULL pointer dereference, address: 0000000000000000\n  RIP: 0010:dqget+0x1ac/0x490\n  Call Trace:\n   __dquot_initialize\n   dquot_initialize\n   shmem_get_inode\n   shmem_fill_super\n   ...\n   mnt_init\n   vfs_caches_init\n   start_kernel\n\nThe rootfs is mounted from mnt_init(), but the dquot hash table and\ncache are only set up later by dquot_init(), an fs_initcall. Creating\nthe root inode of a quota enabled rootfs thus dereferences the NULL\ndquot_hash in dqget().\n\nRename dquot_init() to dquot_cache_init() and call it from\nvfs_caches_init() before mnt_init(). The slab, percpu and early\nworkqueue code it relies on is available there, and the workqueue\nrescuer and shrinker debugfs entries are set up later by their own\nsubsystems. Keep the sysctl registration in an fs_initcall, as done\nfor the dcache, inode and mount sysctls. This only moves existing\nallocations earlier in boot.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142938": {
+                "cve_id": "CVE-2026-142938",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nvirtio-net: fix frag overflow in big packets receive\n\nIn big packets mode with guest GSO, add_recvbuf_big() posts a chain of\nMAX_SKB_FRAGS + 1 pages. page_to_skb() copies only ETH_HLEN of the\nfirst page into the linear area and adds the rest of that page as a\nfrag, then one frag per remaining page. A device that fills the entire\nbuffer therefore causes MAX_SKB_FRAGS + 1 frags, writing one\nskb_frag_t past the end of skb_shinfo(skb)->frags[].\n\nPost one page less. The buffer still fits a maximal GSO packet. A well\nbehaved device does not trigger this, as GSO packets are at most 64KB.\n\nAlso check the frag count in page_to_skb() before adding any frag as\ndefense in depth.",
+                "severity": "HIGH",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142939": {
+                "cve_id": "CVE-2026-142939",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nnvmet-fc: don't drop the last assoc reference in nvmet_fc_delete_ctrl()\n\nsyzbot hit a recursive locking report on subsys->lock when a subsystem\nis unlinked from an FC port.\n\nnvmet_port_del_ctrls() holds subsys->lock while it calls ->delete_ctrl()\nfor each controller. nvmet_fc_delete_ctrl() grabs a reference on the\nassociation, queues del_work and then drops the reference. If del_work\ngets to run to completion before that put, ours is the last reference.\nFreeing the assoc tears down the queues, the last nvmet_cq_put() drops\nthe last ctrl reference, and nvmet_ctrl_free() goes for subsys->lock\nagain:\n\n  WARNING: possible recursive locking detected\n  ...\n   nvmet_ctrl_free+0xa6/0x8e0 drivers/nvme/target/core.c:1766\n   nvmet_cq_put+0x158/0x200 drivers/nvme/target/core.c:848\n   nvmet_fc_target_assoc_free+0x418/0x2220 drivers/nvme/target/fc.c:1173\n   nvmet_fc_delete_ctrl+0x717/0x7e0 drivers/nvme/target/fc.c:1581\n   nvmet_port_del_ctrls+0xfb/0x150 drivers/nvme/target/core.c:311\n   nvmet_port_subsys_drop_link+0x1e8/0x310 drivers/nvme/target/configfs.c:1119\n\nIt's a real hang, not only a lockdep warning. I reproduced it with\nfcloop by putting an msleep() before the put: rm on the configfs link\ngets stuck in D state for good.\n\nI don't think we need that reference at all. del_work does\nlist_del_rcu() and synchronize_rcu() before it drops the initial\nreference, so an assoc we find on assoc_list can't go away before\nrcu_read_unlock(). nvmet_fc_schedule_delete_assoc() doesn't sleep, so\njust call it inside the RCU section and get rid of the get/put. If the\nassoc is already being deleted, terminating is set and the call is a\nno-op, which matches what happened before when the get failed.\n\nWith the same msleep() in place the patched kernel unlinks cleanly and\nthe assoc is freed from the workqueue.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142943": {
+                "cve_id": "CVE-2026-142943",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nASoC: amd: acp3x-es83xx: Keep an owned codec device reference\n\nacpi_get_first_physical_node() returns a borrowed device pointer. The\nprivate data allocation failure path in acp3x_es83xx_probe() puts that\npointer despite not owning a reference. The successful path also saves the\nborrowed pointer for later card operations.\n\nThis was reproduced on current mainline with failslab restricted to the\nreal static callback. The rejected devm_kzalloc() returned -ENOMEM, and\nnormal codec platform-device unregister then produced a KASAN\nslab-use-after-free in device_del(), with allocation in\nacpi_create_platform_device() and release in acpi_unbind_one().\n\nUse acpi_bus_get_primary_device() to acquire the reference while the\nphysical-node lock is held. After allocating private data, register a\ndevres put action before publishing the pointer. This balances action\nallocation and later probe failures, keeps the saved pointer alive during\ncard use, and drops the reference after ASoC card unregister during\nsuccessful teardown. The existing OOM put now correctly balances the owned\nlookup.\n\nThe same filtered KASAN guest with this change reached the same -ENOMEM and\nunregister path without KASAN, WARNING, Oops or panic. The test directly\ninvoked the production callback and did not emulate a complete ACP/ASoC\ncard or physical Huawei hardware.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142945": {
+                "cve_id": "CVE-2026-142945",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nASoC: amd: acp3x-es83xx: Switch to use acpi_bus_get_primary_device()\n\nReplace acpi_get_first_physical_node() that is slated for removal\nwith acpi_bus_get_primary_device() that takes a reference to the\ndevice it is about to return.\n\nThis addresses a potential use-after-free that may occur if the\ndevice returned by acpi_get_first_physical_node() is removed right\nafter dropping its ACPI companion's physical_node_lock in that\nfunction.\n\nIt also fixes a device reference counting issue that may lead to a\npremature device release if devm_kzalloc() fails in acp3x_es83xx_probe().",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142947": {
+                "cve_id": "CVE-2026-142947",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ncxl/core: Skip einj_inject creation when devm_add_action_or_reset() fails\n\ncxl_debugfs_create_dport_dir() ignores the devm_add_action_or_reset()\nresult and creates the einj_inject file below @dir unconditionally.\n\nWhen the devres allocation fails, remove_debugfs() has already run\nbefore devm_add_action_or_reset() returns, i.e. debugfs_remove() has\nreleased @dir. The subsequent debugfs_create_file() would then use\nthat dentry as its parent although its final reference was dropped in\nthe removal and its memory is subject to call_rcu() delayed freeing.\n\nSkip the file creation in that case, consistent with how the rest of\nthe helper tolerates debugfs failures.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "6.17.1-300.fc43",
+                        "identifier": "fc43",
+                        "fixed": "7.3.7-101.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-142948": {
+                "cve_id": "CVE-2026-142948",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ni2c: designware: queue only one read command for block reads\n\ni2c_dw_xfer_msg() pre-queues up to rx_fifo_depth read commands based\non the initial msg.len. For I2C_M_RECV_LEN transfers the real length\nis unknown until the first byte arrives and i2c_dw_recv_len() runs.\nWhen a large initial length is passed, the surplus pre-queued reads\nleave rx_outstanding non-zero after i2c_dw_recv_len() adjusts\nmsg.len, so the completion condition is never met and the transfer\ntimes out. In a loop, this repeatedly times out the controller and\ndisrupts unrelated driver-bound devices on the same adapter.\n\nQueue only one read command while I2C_M_RECV_LEN is pending.\ni2c_dw_recv_len() re-enables TX_EMPTY, and the rest are queued once\nthe device-reported length is known.",
                 "severity": "UNKNOWN",
                 "status": "fixed",
                 "events": [
@@ -112972,7 +113840,7 @@
                 "cve_id": "CVE-2026-99358",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nnfsd: zero NFSv4 COMPOUND tag padding\n\nnfs4svc_encode_compoundres() copies the tag bytes into reserved XDR space\nand skips directly to the aligned end of the field. xdr_reserve_space()\nrounds the reservation up but does not initialize the padding bytes.\n\nA remote client can choose a tag length that is not a multiple of four,\ncausing one to three stale bytes from the response page to be returned in\nthe COMPOUND reply.\n\nUse xdr_encode_opaque_fixed() to copy the tag and clear its XDR padding.",
-                "severity": "MEDIUM",
+                "severity": "UNKNOWN",
                 "status": "fixed",
                 "events": [
                     {
