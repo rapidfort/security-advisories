@@ -5363,6 +5363,19 @@
                     }
                 ]
             },
+            "CVE-2026-143043": {
+                "cve_id": "CVE-2026-143043",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nsmb: client: fix out-of-bounds read in dfs_parse_target_referral()\n\ndfs_parse_target_referral() decides whether a prefix path remains after\nthe consumed part of full_path with:\n\n\tif (strlen(full_path) - ref->path_consumed)\n\nstrlen() returns size_t, so if path_consumed is larger than the length\nof full_path, the subtraction wraps around to a huge non-zero value.\nThe branch is then taken, prepath is set to a pointer past the\nterminating NUL of full_path, and *prepath reads out of bounds.\n\npath_consumed can exceed strlen(full_path) when the mount charset is\nnot utf8.  The referral code derives path_consumed from the canonical\npath, which is in the DFS cache charset (utf8), but it is applied here\nto full_path, which is in the mount charset.  Each non-ASCII character\nin the consumed part of the path that is longer in utf8 than in the\nmount charset makes the count too large by the difference.\n\nThis was reproduced with iocharset=iso8859-1 against a Samba DFS root\ncontaining a link named \"caf\u00e9\", mounting with the single Latin-1 byte\n0xe9 in the path.  On an unmodified tree such a mount fails earlier\nwith -ENOENT because the path is converted to utf8 twice in\nsetup_dfs_ref(); with that fixed (\"smb: client: fix double conversion\nof DFS path in setup_dfs_ref()\"), the mount reaches this code.\nfull_path was 29 bytes while path_consumed was 30:\n\n  BUG: KASAN: slab-out-of-bounds in dfs_parse_target_referral+0x26a/0x270\n  Read of size 1 at addr ffff88810db89d5f by task mount/1743\n  ...\n  The buggy address is located 0 bytes to the right of\n   allocated 31-byte region [ffff88810db89d40, ffff88810db89d5f)\n\nCompare path_consumed against the string length instead of subtracting,\nso that no prefix path is used when the consumed count covers the whole\nstring.  With the bounds check in place the same mount succeeds and no\nKASAN report is produced.\n\nThis only prevents the out-of-bounds access.  path_consumed is still in\nthe wrong units, so a non-ASCII link followed by a path component can\nstill produce a wrong prefix path.  That needs a separate fix.",
+                "severity": "LOW",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
             "CVE-2026-143044": {
                 "cve_id": "CVE-2026-143044",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
@@ -5480,6 +5493,19 @@
                     }
                 ]
             },
+            "CVE-2026-143149": {
+                "cve_id": "CVE-2026-143149",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nseg6: validate state in netfilter continuations\n\nWhen nf_hooks_lwtunnel is enabled, End.DX4 sends decapsulated packets\nthrough NF_INET_PRE_ROUTING. If DNAT changes the inner destination,\nnf_nat_ipv4_pre_routing() drops skb_dst(), and the continuation then\ndereferences the missing dst's lwtstate. This causes a KASAN NULL\npointer dereference and fatal exception panic.\n\nEnd.DX6 has the same issue with IPv6 DNAT. In seg6_iptunnel,\nPOST_ROUTING SNAT with an outbound XFRM policy can replace the dst before\nthe continuation resumes.\n\nValidate the current dst and expected lwtstate type in each NF_HOOK()\ncontinuation before calling the existing handler. Drop packets with\nmissing or incompatible state while preserving direct no-hook paths.\nThe helpers return bool because callers only need a validity check.\n\nTesting shows that the End.DX4 DNAT reproducer triggers a KASAN NULL\npointer dereference without this change and no longer does so with the\nfix. The SNAT+ESP/XFRM reproducer also completes without the reported\nfault. The in-tree End.DX4 netfilter forwarding selftest passes all four\nbidirectional checks with nf_hooks_lwtunnel disabled and enabled.",
+                "severity": "HIGH",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
             "CVE-2026-143155": {
                 "cve_id": "CVE-2026-143155",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
@@ -5571,6 +5597,19 @@
                     }
                 ]
             },
+            "CVE-2026-143188": {
+                "cve_id": "CVE-2026-143188",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ntls: Break the connection after a burst of empty data records\n\nTLS permits zero-length application_data records, and RFC 8446\nsuggests them for generating cover traffic. Nothing bounds how many of\nthem a reader processes back to back, though. They advance neither\nloop bound in tls_sw_recvmsg() and tls_sw_read_sock(), so a peer\nstreaming them faster than the reader decrypts them keeps it in the\nkernel for as long as they arrive. recvmsg() does not check for signals\nwhile records are ready, and its peek and async paths queue every empty\nrecord on rx_list. read_sock consumers like nvme-tcp hold the socket\nlock throughout and never get control back.\n\nBreak the connection once a reader decrypts more than 128 consecutive\nempty data records without sleeping or returning to its caller in\nbetween, treating the burst as a protocol violation like a malformed\nrecord header. A stream of empty records which the reader keeps up with\ncosts no more than any other traffic, so the count starts over on every\nread and whenever the reader waits for the next record. The strparser\nis stopped before it parses the next record, so the reader gets the\nerror from tls_rx_rec_wait() and no later record is delivered.\nReturning to the caller and keeping the connection alive would need a\nway to wake read_sock consumers which installed their own sk_data_ready\nafter the handshake, a lot of code for a peer that is either broken or\nmalicious.\n\nConsume empty records in recvmsg() rather than queuing them on rx_list,\nso that repeated MSG_PEEK cannot pile them up past the per-read count.\nDecrypt them synchronously, too. Once a recvmsg() call has decrypted a\nrecord asynchronously, recv_end replaces the error with the result of\nprocess_rx_list(), so a call that saw only empty records returns 0, a\nfalse EOF, instead of the error or -EAGAIN.",
+                "severity": "HIGH",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
             "CVE-2026-143191": {
                 "cve_id": "CVE-2026-143191",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
@@ -5623,6 +5662,32 @@
                     }
                 ]
             },
+            "CVE-2026-143207": {
+                "cve_id": "CVE-2026-143207",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nnet/mlx5e: Block E-Switch mode changes during IPsec policy creation\n\nEswitch mode changes can tear down the IPsec context while policy\ncreation is accessing it. The mode-blocking reference acquired when\ncreating a flow table comes too late: the table lookup already accesses\nthe IPsec context before taking that reference.\n\nTake a temporary mode-blocking reference before checking the IPsec\ncontext and validating the policy. This gets dropped after successful\nsetup, when the flow table holds its own reference.\n\nThe temporary reservation must allow reuse of existing IPsec tables.\nFor example:\n1. An offloaded inbound IPsec policy is added on the uplink.\n2. A TC flower rule is added on a VF representor.\n3. Another uplink policy is added using the same RX tables.\n\nThe third policy reuses the first policy's tables, so it must not be\nrejected merely because esw->user_count is nonzero. Add a check_users\nargument to mlx5_eswitch_block_mode(). Pass false for temporary policy\nreservations and true when creating the first table (rx_get()/tx_get()).\n\nTemporary reservations take mode_lock and check operation ownership\nwithout requiring eswitch user_count to be zero.\n\nmlx5e_xfrm_add_state() needs the same early mode reservation and is\nhandled in the next patch.\n\nThis was found by Sashiko, during review of the last patch in the\nseries. No reproduction attempted, as it seems quite a tricky race to\nsuccessfully trigger.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
+            "CVE-2026-143221": {
+                "cve_id": "CVE-2026-143221",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nteam: fix promisc/allmulti leak in team_port_add error path\n\nteam_port_add() increments the port's promiscuity and allmulti\ncounts before calling team_dev_type_check_change(). If the latter\nfails, the error path does not undo these increments, leaving the\nport in promiscuous and allmulti mode even though it was not\nsuccessfully added to the team.\n\nUndo the promiscuity increment under err_set_slave_allmulti and the\nallmulti increment under err_set_dev_type, so each error label only\nreverts what was successfully applied, matching the cleanup performed\nby team_port_del().\n\nWith the promiscuity rollback now living under err_set_slave_allmulti,\nthe inline dev_set_promiscuity(port_dev, -1) in the dev_set_allmulti()\nfailure branch becomes redundant: that branch already jumps to\nerr_set_slave_allmulti, which undoes the promiscuity increment. Drop\nthe inline call to avoid doing it twice.\n\nFound by source code audit.",
+                "severity": "LOW",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
             "CVE-2026-143223": {
                 "cve_id": "CVE-2026-143223",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
@@ -5653,6 +5718,19 @@
                 "cve_id": "CVE-2026-143228",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ni40e: xsk: fix multi-buffer XDP_PASS skb construction\n\nWhen AF_XDP ZC receives a multi-buffer frame and the XDP program\nreturns XDP_PASS, i40e_construct_skb_zc() copies frags into a new\nskb. The copy used skb_frag_page() as the memcpy source (page\nmetadata instead of packet data) and passed a virtual address to\n__skb_fill_page_desc_noacc(), which expects a struct page *.\n\nUse skb_frag_address() for the copy, attach frags with\nskb_add_rx_frag() so len/data_len/truesize are updated, and on\ndev_alloc_page() failure free the skb via the shared out path so\nxsk_buff_free() still runs and previously attached pages are\nreleased by kfree_skb.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
+            "CVE-2026-143230": {
+                "cve_id": "CVE-2026-143230",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nice: xsk: do not free in-flight frags on XDP_TX completion\n\nice_xmit_xdp_tx_zc() takes the frags of a multi-buffer frame off\npool->xskb_list but leaves XDP_FLAGS_HAS_FRAGS set on the head. When\nthe head completes, xsk_buff_free() frees whatever is on the list at\nthat point, which are the frags of a frame still being received.\n\nIf ice_xmit_xdp_tx_zc() completes such a head while cleaning the ring\nbefore sending another frame, xsk_buff_get_frag() returns NULL and\nxsk_buff_xdp_get_dma() dereferences it.\n\nClear the flag on the head once its frags are on the ring. As\nxdp_get_buff_len() then covers only the head, count Rx bytes before\nrunning the XDP program, like libeth does.",
                 "severity": "MEDIUM",
                 "status": "open",
                 "events": [
@@ -5805,10 +5883,36 @@
                     }
                 ]
             },
+            "CVE-2026-143276": {
+                "cve_id": "CVE-2026-143276",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ntcp: ipv6: do not read ireq->pktopts from tcp_v6_send_synack()\n\nWhen IPV6_FL_F_REFLECT is set on a listener, or the\nnet.ipv6.flowlabel_reflect sysctl has FLOWLABEL_REFLECT_ESTABLISHED,\ntcp_v6_send_synack() reflects the flowlabel of the SYN packet,\nreading it from the skb stored in ireq->pktopts.\n\nSince commit 079096f103fa (\"tcp/dccp: install syn_recv requests\ninto ehash table\"), request sockets are processed without holding\nthe listener lock. A cpu can then process a retransmitted SYN for a\nrequest socket, and send a SYNACK from tcp_check_req(), while another\ncpu receives the ACK completing the 3WHS. tcp_v6_syn_recv_sock()\nconsumes ireq->pktopts when it wins the hashdance, and the first cpu\nreads a freed skb:\n\n  BUG: KASAN: slab-use-after-free in tcp_v6_send_synack (include/linux/skbuff.h:3152 include/linux/ipv6.h:110 net/ipv6/tcp_ipv6.c:582)\n  Read of size 8 at addr ffff88802b08b608 by task poc-ipv6-pktopt/5076\n\n  Call Trace:\n   <IRQ>\n   tcp_v6_send_synack (include/linux/skbuff.h:3152 include/linux/ipv6.h:110 net/ipv6/tcp_ipv6.c:582)\n   tcp_rtx_synack (net/ipv4/tcp_output.c:4719)\n   tcp_check_req (net/ipv4/tcp_minisocks.c:762)\n   tcp_v6_rcv (net/ipv6/tcp_ipv6.c:1826)\n   ip6_protocol_deliver_rcu (net/ipv6/ip6_input.c:479)\n   ip6_input_finish (net/ipv6/ip6_input.c:534)\n   ip6_input (include/linux/netfilter.h:325 include/linux/netfilter.h:319 net/ipv6/ip6_input.c:545)\n   ipv6_rcv (include/net/dst.h:481 net/ipv6/ip6_input.c:119 include/linux/netfilter.h:325 include/linux/netfilter.h:319 net/ipv6/ip6_input.c:351)\n\n  Freed by task 5074 on cpu 0 at 15.412249s:\n   kmem_cache_free (include/linux/kasan.h:235 mm/slub.c:2780 mm/slub.c:6630 mm/slub.c:6757)\n   tcp_v6_syn_recv_sock (net/ipv6/tcp_ipv6.c:1528)\n   tcp_check_req (net/ipv4/tcp_minisocks.c:934)\n   tcp_v6_rcv (net/ipv6/tcp_ipv6.c:1826)\n   ip6_protocol_deliver_rcu (net/ipv6/ip6_input.c:479)\n   ip6_input_finish (net/ipv6/ip6_input.c:534)\n\nRequest socket migration has the same issue: reqsk_migrate_reset()\ntransfers ireq->pktopts to the clone, which can be freed while\nanother cpu holding a reference on the old request socket is still\nsending a SYNACK.\n\nThe SYNACK timer itself is not an issue, because\ninet_csk_reqsk_queue_drop() calls timer_delete_sync().\n\nSave the flowlabel of the SYN in the request socket instead, so that\ntcp_v6_send_synack() no longer needs ireq->pktopts.\n\nAs a side effect, the flowlabel is also reflected for SYN packets\nreusing a TIME_WAIT socket, as ireq->pktopts is not set in this case.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
             "CVE-2026-143277": {
                 "cve_id": "CVE-2026-143277",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nipv4: Call rt_add_uncached_list() if !do_cache in ip_route_input_slow().\n\nSince the cited commit, ip_route_input_slow() could call\nrt_dst_alloc() with vrf in the local_input: path.\n\nIf res->fi != NULL and one of the following is true,\n\n  - a non-zero itag from fib_validate_source_reason()\n    (realms/classid)\n  - RTN_BROADCAST with BC_FORWARDING enabled\n\ndo_cache is set to false.\n\nThen, the route is not added to rt_uncached_list, so the\nroute cannot be removed from rt_flush_dev().\n\nIf the route is cached in sk->sk_rx_dst, removing the\nvrf device gets stuck. [0]\n\nLet's call rt_add_uncached_list() if !do_cache in\nip_route_input_slow().\n\n[0]:\nunregister_netdevice: waiting for vrf0 to become free. Usage count = 2\nref_tracker: netdev@000000008b304ac4 has 1/1 users at\n     dst_alloc+0x14b/0x490\n     ip_route_input_rcu+0x1540/0x2530\n     ip_route_input_noref+0x5a/0x90\n     ip_rcv_finish_core+0x4b0/0x1140\n     ip_rcv_finish+0xe6/0x190\n     ip_rcv+0x6c/0x130\n     __netif_receive_skb+0x121/0x300\n     process_backlog+0x2df/0x5e0\n     __napi_poll+0x8c/0x380\n     net_rx_action+0x43c/0xab0\n     handle_softirqs+0x19f/0x520\n     do_softirq+0x46/0x60\n     __local_bh_enable_ip+0x79/0x80\n     __dev_queue_xmit+0x1b0e/0x24c0\n     ip_finish_output2+0x8b2/0xcd0\n     ip_output+0xf2/0x1e0",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
+            "CVE-2026-143278": {
+                "cve_id": "CVE-2026-143278",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nipv6: Flush rt->from in rt6_uncached_list_flush_dev().\n\nWhen a device is unregistered, rt6_uncached_list_flush_dev()\niterates over uncached routes and switches the dying dev\nwith blackhole_netdev.\n\nHowever, rt->from could be cached via sk->sk_rx_dst and\nhold the device reference.\n\nThen, unregister_netdevice() gets stuck with the splat\nbelow. [0]\n\nLet's release rt->from in rt6_uncached_list_flush_dev().\n\nNote that ip6_rt_copy_init() could set rt->from even if\nin6_dev_get() returns NULL (e.g. mtu < IPV6_MIN_MTU is\nset concurrently).\n\nAlso, rt->from->nh could be replaced with another device\nthan rt_dev and rt_idev->dev, and in such a case,\nnexthop_flush_dev() sets fib6_destroying before\nrt6_uncached_list_flush_dev().\n\n[0]:\nunregister_netdevice: waiting for dummy2 to become free. Usage count = 2\nref_tracker: netdev@000000006fb9da8c has 1/1 users at\n     netdev_get_by_index+0x14c/0x170\n     fib6_nh_init+0x1ae/0x1950\n     ip6_route_info_create_nh+0x15d/0x780\n     ip6_route_add+0x55/0x150\n     inet6_rtm_newroute+0x15d/0x1360\n     rtnetlink_rcv_msg+0x606/0x710\n     netlink_rcv_skb+0x14f/0x2f0\n     netlink_unicast+0x71b/0x940\n     netlink_sendmsg+0x595/0x840\n     __sock_sendmsg+0x119/0x150\n     ____sys_sendmsg+0x3e9/0x5c0\n     ___sys_sendmsg+0x157/0x1a0\n     __x64_sys_sendmsg+0x119/0x170\n     do_syscall_64+0x109/0x330\n     entry_SYSCALL_64_after_hwframe+0x77/0x7f",
                 "severity": "MEDIUM",
                 "status": "open",
                 "events": [
@@ -5823,6 +5927,19 @@
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ncan: dev: can_tdc_fill_info(): don't read automatic TDCV if interface is down\n\nThe automatic TDCV readback calls into the driver via do_get_auto_tdcv().\nSome drivers, such as xcan_get_auto_tdcv(), read controller registers\nwithout taking a runtime PM reference, so calling this while the\ninterface is down can touch registers whose clocks are gated.\n\nGate do_get_auto_tdcv() on netif_running() in can_tdc_fill_info() and\nadjust can_tdc_get_size() and can_data_bittiming_get_size() so that only\nthe automatic TDCV size is skipped when the interface is down. The other\nTDC parameters are still reported, as they are meaningful while the\ninterface is down.\n\nThis is a defensive hardening based on code inspection; the automatic\nTDCV path has not been triggered on hardware.\n\n[mkl: fix open parenthesis alignment]",
                 "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
+            "CVE-2026-143292": {
+                "cve_id": "CVE-2026-143292",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ntcp: wait for TIME_WAIT teardown before freeing per-netns ehash\n\ninet_twsk_kill() removes a TIME_WAIT socket from the established hash\nbefore it finishes using the ehash lock, hashinfo and bind tables, and\nbefore it drops the death-row reference. A running timer can therefore\nunhash its socket before inet_twsk_purge() reaches it. The purge cannot\nsynchronize with that timer, and tcp_sk_exit_batch() can free the\nprivate ehash and hashinfo while inet_twsk_kill() is still using them.\n\nAn unprivileged reproducer using user and network namespaces, a private\nTCP ehash and a FIN_WAIT2 timer triggers a KASAN slab-use-after-free in\ninet_twsk_kill(). The allocation and free stacks point to\ninet_pernet_hashinfo_alloc() and inet_pernet_hashinfo_free().\n\nWait for an RCU grace period after purging the whole batch, if one\nnetns in the batch uses a private ehash. TIME_WAIT removal runs with\nbottom halves disabled, so this also waits for removers that were\nalready invisible to the purge. Keep the wait under\ntcp_exit_batch_mutex, before freeing any private hashinfo.\n\nThe same window exists with the shared tcp_hashinfo. There, the\nhashinfo memory stays valid, but tcp_sk_exit_batch() can decrement\ntcp_death_row.tw_refcount from 2 to 1 before inet_twsk_kill() drops its\nown reference. This triggers the WARN_ON_ONCE() in tcp_sk_exit_batch(),\nthen a refcount_t \"decrement hit 0\" warning from inet_twsk_kill().\n\nAdding a grace period for the shared case would be costly on busy\nhosts. It is not needed: struct net is freed by a later cleanup_net(),\nafter the synchronize_rcu() in ops_undo_list(), so inet_twsk_kill()\ncan safely drop the last tw_refcount reference itself.\nUse refcount_dec_if_one() and only warn if tw_refcount is not 1\nafter a grace period.\n\n[edumazet: only call synchronize_net() if one netns in the batch uses a private ehash,\n use refcount_dec_if_one() to avoid a false WARN with the shared ehash]",
+                "severity": "HIGH",
                 "status": "open",
                 "events": [
                     {
