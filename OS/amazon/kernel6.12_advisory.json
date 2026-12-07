@@ -16605,10 +16605,36 @@
                     }
                 ]
             },
+            "CVE-2026-143002": {
+                "cve_id": "CVE-2026-143002",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nmisc: vmw_vmci: wait for callbacks in event unsubscribe\n\nevent_deliver() calls the callbacks of the subscribers inside an RCU read\nside critical section. vmci_event_unsubscribe() used to call\nsynchronize_rcu() before it freed the subscription. This did more than\nto protect the struct vmci_subscription: when the function returned, no\ncallback was running any more, and its callers rely on that.\n\nvmci_transport_free_resources() unsubscribes from\nVMCI_EVENT_QP_PEER_DETACH and frees the struct vmci_transport, which is\nthe callback data, a few lines later:\n\n  CPU0                                CPU1\n  event_deliver()\n    rcu_read_lock()\n    vmci_transport_peer_detach_cb()\n                                      vmci_event_unsubscribe()\n                                        list_del_rcu(&s->node)\n                                        kvfree_rcu_mightsleep(s)\n                                      kfree(transport)\n      spin_lock_bh(&trans->lock)\n\nThe event is sent when the peer of the queue pair detaches, so the other\nend of a vsock connection chooses the time. vmci_transport_exit() and\nvmci_guest_remove_device() unsubscribe callbacks which are gone with\ntheir module.\n\nkvfree_rcu_mightsleep() only waits for a grace period if it cannot\nallocate memory. Bring the synchronize_rcu() back. The cleanup work of\nthe vmci transport now waits for one grace period per socket again.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
             "CVE-2026-143010": {
                 "cve_id": "CVE-2026-143010",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ndm-thin: fix data corruption if discard races with regular I/O\n\nIn the function break_up_discard_bio, if a discard hits the same block as\nregular I/O, it was intended to skip the discard for the affected range.\nHowever, the skip code only advances \"data_begin\", it doesn't advance\n\"virt_begin\". So, the data_begin and virt_begin variables become\nunsynchronized.\n\nprocess_prepared_discard_passdown_pt1 calculates \"data_end =\nm->data_block + (m->virt_end - m->virt_begin);\" - if m->data_block is\nincremented and m->virt_begin isn't, it will overshoot the intended\ndiscard range.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
+            "CVE-2026-143011": {
+                "cve_id": "CVE-2026-143011",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ndm-raid: fix use-after-free in raid_dtr()\n\nraid_dtr() currently flushes event_work only if work_pending() is true.\nThis is insufficient because once a worker has dequeued the work, the\nPENDING bit is cleared while do_table_event() is still running. In that\nwindow raid_set_free() can free the raid_set, leading to a\nuse-after-free when do_table_event() accesses rs->ti->table.\n\nFlush event_work whenever it has been initialized, so raid_set is not\nfreed while the event handler is still running. The .func guard skips the\nflush for mddev instances where INIT_WORK has not run yet.",
                 "severity": "MEDIUM",
                 "status": "open",
                 "events": [
@@ -16683,11 +16709,63 @@
                     }
                 ]
             },
+            "CVE-2026-143027": {
+                "cve_id": "CVE-2026-143027",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ndm cache: reject kcopyd client destory if it setup failed\n\nThe value of cache->copier is -EINTR when failed to create a rescuer\nkthread for wq kcopyd, in cache_create(), the code jumps directly to\n__destroy(cache), it merely performs a simple check to see whether copier\nis NULL, potentially hitting:\n\nBUG: KASAN: null-ptr-deref in dm_kcopyd_client_destroy+0xae/0x480 drivers/md/dm-kcopyd.c:980\nRead of size 4 at addr 0000000000000174 by task syz.2.19/6560\nCall Trace:\n dm_kcopyd_client_destroy+0xae/0x480 drivers/md/dm-kcopyd.c:980\n __destroy+0x172/0x2f0 drivers/md/dm-cache-target.c:1973\n cache_create drivers/md/dm-cache-target.c:2604 [inline]\n cache_ctr+0x1674/0x2bf0 drivers/md/dm-cache-target.c:2649\n dm_table_add_target+0x58d/0xc70 drivers/md/dm-table.c:749\n populate_table drivers/md/dm-ioctl.c:1602 [inline]\n table_load+0x325/0x8a0 drivers/md/dm-ioctl.c:1645\n ctl_ioctl drivers/md/dm-ioctl.c:2221 [inline]\n\nSet copier to NULL to avoid destroying a invalid kcopy client.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
             "CVE-2026-143029": {
                 "cve_id": "CVE-2026-143029",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ndm: fix infinite loop in dm_blk_do_report_zones()\n\nIf the device underlying a zoned target is removed, its capacity is set\nto 0 and blkdev_report_zones() returns 0 without reporting any zones.\nThe mapped device keeps its old capacity, so args->zone_idx and\nargs->next_sector never advance and dm_blk_do_report_zones() loops\nforever. On non-preemptible kernels this causes soft lockups and RCU\nstalls.\n\nThe following sequence of commands triggers the hang:\n\nmodprobe scsi_debug zbc=managed dev_size_mb=1024 zone_size_mb=64\nudevadm settle\necho '0 2097152 linear /dev/sda 0' | dmsetup create lin\necho 1 > /sys/block/sda/device/delete\nblkzone report -o 0 -c 1 /dev/mapper/lin\n\nFix this by returning -EIO when a target reports no zones. The target\nalways maps args->next_sector, so a zero return means the underlying\ndevice no longer covers that sector.",
                 "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
+            "CVE-2026-143032": {
+                "cve_id": "CVE-2026-143032",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nsmb: client: don't write back through O_DIRECT handles\n\nWriteback uses the first writable handle of the inode, which may have\nbeen opened with O_DIRECT.  Such handles are opened with\nFILE_NO_INTERMEDIATE_BUFFERING, for which Windows rejects any unaligned\nI/O with STATUS_INVALID_PARAMETER.  Writeback of partly dirty pages and\nof the unaligned tail of a file through one of them fails, so netfs ends\nit with the folios clean and the data never reaches the server.\n\nxfstests generic/051, where fsstress mixes both kinds of opens, loses\nabout 1% of its writes this way:\n\n  smb3_write_err: ... offset=0xde90d7 len=0xbd0b rc=-22\n\nAll the rejected writes in a network capture were unaligned writes on a\nno-buffering handle; none of the aligned ones, and none of the unaligned\nones on regular handles, were.\n\nPrefer a handle that was not opened with O_DIRECT, and use one that was\nonly if there is no other.",
+                "severity": "LOW",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
+            "CVE-2026-143036": {
+                "cve_id": "CVE-2026-143036",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nsmb: client: skip NULL channel in __cifs_put_smb_ses()\n\ncifs_chan_skip_or_disable() clears a secondary channel's slot in the\nsession (ses->chans[chan_index].server = NULL) without lowering\nchan_count when the server stops supporting multichannel.  When the\nsession is later released, __cifs_put_smb_ses() walks every slot up to\nchan_count and calls cifs_put_tcp_session() on it, which dereferences\nthe server pointer immediately, so a slot left NULL by the skip path\nmakes the release crash with a NULL pointer dereference.\n\nClearing a slot without lowering chan_count is older than\ncifs_chan_skip_or_disable(): cifs_chan_update_iface() could already do\nthe same since commit b54034a73baf9 (\"cifs: during reconnect, update\ninterface if necessary\"), and the release loop has been unguarded\nsince then.  Commit 12d1e301bdfd1 (\"cifs: do not let\ncifs_chan_update_iface deallocate channels\") later removed that\ntrigger, but the crash is reachable through it on older kernels.\n\ncifs_decrease_secondary_channels() already guards the same put with\nif (server).  Add the same guard to the release loop so a skipped\nchannel slot is left alone.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
+            "CVE-2026-143042": {
+                "cve_id": "CVE-2026-143042",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nsmb: client: hold server ref while queueing reconnect work\n\nWhen query_server_interfaces() returns -EOPNOTSUPP on a secondary\nchannel, smb2_reconnect() calls smb3_update_ses_channels() which for a\nchannel runs cifs_chan_skip_or_disable().  That clears the channel's\nslot in the session and calls cifs_put_tcp_session(), which can drop\nthe last reference of the channel and tear it down.\n\nsmb2_reconnect() then falls through to skip_add_channels and queues\nreconnect work on that server, using a server that may already be\nfreed.  The send path obtained the channel from cifs_pick_channel(),\nwhich does not take a reference, so the session's channel reference is\nthe only one.\n\nTake our own reference on the channel before calling\nsmb3_update_ses_channels() and drop it after the reconnect work has\nbeen queued, so the channel cannot be freed while it is still used.",
+                "severity": "HIGH",
                 "status": "open",
                 "events": [
                     {
@@ -16722,6 +16800,19 @@
                     }
                 ]
             },
+            "CVE-2026-143047": {
+                "cve_id": "CVE-2026-143047",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nsmb: client: bound invalid NTLMSSP signature diagnostic\n\nThe NTLMSSP Signature field is an eight-byte binary value and need not be\nNUL-terminated. decode_ntlmssp_challenge() prints it with %s on the\nsignature-mismatch path, so the diagnostic can continue beyond the received\nblob until it encounters a zero byte.\n\nKASAN reports:\n\n  BUG: KASAN: slab-out-of-bounds in string\n  Read of size 1\n  string\n  vsnprintf\n  _printk\n  decode_ntlmssp_challenge\n\nPrint the fixed-width field with the bounded hexadecimal format.\n\nThe patched kernel reaches the invalid-signature path and returns -EINVAL\nwithout a KASAN report.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
             "CVE-2026-143051": {
                 "cve_id": "CVE-2026-143051",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
@@ -16739,6 +16830,19 @@
                 "cve_id": "CVE-2026-143081",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nsctp: reset stored flag for each association\n\nsctp_send_asconf_del_ip() walks every association on an endpoint. The\nstored flag records that the current association took the single-homed\ndeferral path and therefore did not allocate an ASCONF chunk. It is\ncurrently scoped to the whole function. Once one association sets it,\nlater eligible multihomed associations allocate chunks but skip\nsctp_send_asconf(), leaking each chunk and its skb.\n\nReset stored for every association so only an association taking the\ndeferral path skips transmission. In an A/B kmemleak test, the\nvulnerable kernel reported 210 leaked objects from this call path and the\nfixed kernel reported none.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
+            "CVE-2026-143082": {
+                "cve_id": "CVE-2026-143082",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nsctp: fix I-FORWARD-TSN handling of fragments on other streams\n\nsctp_report_iftsn() incorrectly frees queued I-DATA fragments in two\ncases. First, it drops any queued fragments with TSN less than or equal\nto the New Cumulative TSN. This prevents reconstruction of messages\nstill being received on other streams and can fully block an ordered\nstream. Second, it calls sctp_intl_abort_pd() if the New Cumulative TSN\nequals the highest TSN seen. This check exists for association resets\nbut can be inadvertently triggered by any I-FORWARD-TSN that arrives\nbefore data with a higher TSN, causing data loss and, if a partial\ndelivery is in progress on an ordered stream, an aborted association.\n\nFix the first by freeing fragments from sctp_intl_skip() based on\nstream, U bit, and MID instead of TSN. Fix the second by moving the call\nto sctp_intl_abort_pd() from sctp_report_iftsn() to the corresponding\nreset handlers.\n\nObserved in real use as unexpected message loss. Reproduced on an\nunmodified kernel with the sctp_ifwdtsn.sh selftest added later in this\nseries, which passes with this fix. Reproduction and fix done with AI\nassistance.",
                 "severity": "MEDIUM",
                 "status": "open",
                 "events": [
@@ -16774,6 +16878,19 @@
                     }
                 ]
             },
+            "CVE-2026-143097": {
+                "cve_id": "CVE-2026-143097",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ntpm: flush timeout work outside buffer_mutex to avoid deadlock\n\ntpm_common_read() calls flush_work(&priv->timeout_work) under\npriv->buffer_mutex, but tpm_timeout_work() also takes buffer_mutex, so a\nrunning timeout work deadlocks the flush. Flush after unlocking; the timer\nis deleted under the lock, so no new work can be queued.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
             "CVE-2026-143100": {
                 "cve_id": "CVE-2026-143100",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
@@ -16791,6 +16908,19 @@
                 "cve_id": "CVE-2026-143109",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ndcache: let umount find a disconnected ex-mountpoint\n\nWhen a mount goes away the reference to its mountpoint is dropped with\ndput_to_list() and namespace_unlock() evicts the dentry after dropping\nnamespace_sem. Nothing pins the filesystem at that point so it can be\nunmounted at the same time. That's fine as long as\nshrink_dcache_for_umount() finds the dentry. It then either evicts it\nitself or waits for the eviction to finish.\n\nBut it can't find a disconnected root as those are neither in the tree\nnor on ->s_roots. And they can be mounted on:\n\n  fd = open_by_handle_at(mnt_fd, handle of a file with no dentry, O_PATH);\n  tree = open_tree(AT_FDCWD, \"/tmp/x\", OPEN_TREE_CLONE);\n  move_mount(tree, \"\", fd, \"\", MOVE_MOUNT_F_EMPTY_PATH |\n\t\t\t       MOVE_MOUNT_T_EMPTY_PATH);\n  close(fd);\n\n  thread A                              thread B\n  umount2(\"/proc/self/fd/<tree>\", MNT_DETACH)\n    namespace_unlock()\n      up_write(&namespace_sem)\n                                        umount of the filesystem\n                                          shrink_dcache_for_umount()\n                                          evict_inodes()\n                                          \"Busy inodes after unmount\"\n      shrink_dentry_list()\n        dentry_kill()\n          iput() of an inode of a superblock that is gone\n\nSo put such a dentry on ->s_roots when it's put on the shrink list. From\nthen on it's a secondary root like any other.\n\nThis needs the previous patch. Otherwise do_one_tree() takes the dentry\noff ->s_roots and umount doesn't wait for an eviction in progress.\n\nThe stable tag is narrower than the Fixes tag on purpose. Before commit\ne9895609cb7f (\"wind ->s_roots via ->d_sib instead of ->d_hash\") umount\ndoesn't wait for a secondary root that is being evicted either.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
+            "CVE-2026-143128": {
+                "cve_id": "CVE-2026-143128",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nnet: wait for in-flight device unregistrations before netns dismantle\n\nA device can be unregistered by a context other than the cleanup_net()\nof its own netns, for instance a veth whose peer in another netns is\ndeleted. If references on it are still held, it stays in\nnetdev_wait_allrefs_any(), which rebroadcasts NETDEV_UNREGISTER every\nsecond.\n\nMeanwhile its netns can be dismantled: default_device_exit_batch()\nonly takes care of devices still listed in the netns, then pernet exit\nhandlers free their state, and finally struct net is freed while the\ndevice still points to it.\n\nThe rebroadcasts then run notifiers against torn down pernet state, or\nfreed memory. Three instances were reported so far:\n\n - netdev_genl_netdevice_event(): net->genl_sock is NULL [1]\n - nh_netdev_event(): net->nexthop.devhash is NULL [2]\n - nf_tables netdevice notifiers: use-after-free of the nftables\n   pernet storage [3]\n\nbut any notifier using dev_net(dev) is affected, as is\nnetdev_wait_allrefs_any() itself (__rtnl_net_lock(dev_net(dev)) with\nCONFIG_DEBUG_NET_SMALL_RTNL=y).\n\nThis was prevented by rtnl_lock_unregistering() until I removed it\nin commit 8a4fc54b07d7 (\"net: get rid of rtnl_lock_unregistering()\"),\nconsidering only the loopback dependency, and missing the notifiers one.\n\nRestore a per-netns counter of devices sitting in netdev_run_todo(),\nand make default_device_exit_batch() wait for it to reach zero, after\nit has unregistered all devices of the dying netns(es). At this point\nno new unregistration can be started for these netns.\n\nUnlike the old barrier, this only waits for devices of the netns being\ndismantled and runs after their own devices are gone.\n\nTested on a KASAN kernel with a debug-only hack holding a reference\non a veth device for 5 seconds after its unregistration: a nexthop\non the veth in netns X, delete its peer from init_net, then delete X.\nWithout this patch, the nexthop_flush_dev() null-ptr-deref from [2]\ntriggers. With it, no splat; netns churn and dismantle of a netns\nwhose own device is held still work.\n\n[1] https://lore.kernel.org/netdev/6adf9f64.6200f071.51519.0ed1.GAE@google.com/\n[2] https://lore.kernel.org/netdev/20261105114707.3030737-1-bsdhenrymartin@gmail.com/\n[3] https://lore.kernel.org/netdev/20261105114817.3033625-1-bsdhenrymartin@gmail.com/",
                 "severity": "MEDIUM",
                 "status": "open",
                 "events": [
@@ -16826,11 +16956,50 @@
                     }
                 ]
             },
+            "CVE-2026-143144": {
+                "cve_id": "CVE-2026-143144",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nipv6: reject routes without an inet6_dev\n\nip6_route_output() and ip6_route_lookup() can return an error-free route\nwhose rt6i_idev is NULL.  Lowering an external nexthop device's MTU below\nIPV6_MIN_MTU tears down its inet6_dev, while fib6_ifdown() leaves routes\nusing nexthop objects in the FIB.\n\nAn unprivileged user with CAP_NET_ADMIN in a private user and network\nnamespace can construct this state.  Consumers which treat a route without\nan error as usable can then dereference the NULL rt6i_idev.  This was\nreproduced as a KASAN NULL pointer dereference in ip6_tnl_xmit().\n\nAn audit of IPv6 route and tunnel users found this unchecked\nip6_dst_idev() dereference.\n\nA similar missing inet6_dev check was fixed in commit 1b9b5323725e\n(\"netfilter: ip6t_rpfilter: reject routes without inet6_dev\").  However,\nthe route construction path still marks routes without an inet6_dev as\nsuccessful, leaving every consumer responsible for the same check.\n\nAcquire the inet6_dev reference before initializing the destination.  If a\nnon-reject route has no inet6_dev, initialize it as RTN_UNREACHABLE instead\nof a successful route.  Explicit reject routes keep their original type and\nerror.  This establishes that ordinary error-free IPv6 routes have an\ninet6_dev while retaining the existing defensive checks at callers.\n\nThe modified route object builds cleanly with W=1.  A full x86_64 KASAN\nbzImage build completes; it reports two pre-existing kernel-doc warnings\noutside this change.\n\nTests:\n  - `make W=1 net/ipv6/route.o`\n  - full x86_64 KASAN `bzImage` build with `W=1`\n  - KASAN QEMU with an unprivileged user and network namespace: after\n    lowering the MTU, the stale route returned `No route to host`, a normal\n    route still resolved, and the collect_md trigger completed without\n    KASAN, oops, or panic\n  - `tools/testing/selftests/net/ip6_tunnel.sh` in the same KASAN QEMU",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
             "CVE-2026-143149": {
                 "cve_id": "CVE-2026-143149",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nseg6: validate state in netfilter continuations\n\nWhen nf_hooks_lwtunnel is enabled, End.DX4 sends decapsulated packets\nthrough NF_INET_PRE_ROUTING. If DNAT changes the inner destination,\nnf_nat_ipv4_pre_routing() drops skb_dst(), and the continuation then\ndereferences the missing dst's lwtstate. This causes a KASAN NULL\npointer dereference and fatal exception panic.\n\nEnd.DX6 has the same issue with IPv6 DNAT. In seg6_iptunnel,\nPOST_ROUTING SNAT with an outbound XFRM policy can replace the dst before\nthe continuation resumes.\n\nValidate the current dst and expected lwtstate type in each NF_HOOK()\ncontinuation before calling the existing handler. Drop packets with\nmissing or incompatible state while preserving direct no-hook paths.\nThe helpers return bool because callers only need a validity check.\n\nTesting shows that the End.DX4 DNAT reproducer triggers a KASAN NULL\npointer dereference without this change and no longer does so with the\nfix. The SNAT+ESP/XFRM reproducer also completes without the reported\nfault. The in-tree End.DX4 netfilter forwarding selftest passes all four\nbidirectional checks with nf_hooks_lwtunnel disabled and enabled.",
                 "severity": "HIGH",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
+            "CVE-2026-143150": {
+                "cve_id": "CVE-2026-143150",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ntcp: fix request_sock use-after-free during Fast Open accept()\n\nCommit e3d95ad7da4f (\"inet: avoid fastopen lock for regular accept()\")\nmade inet_csk_accept() check tfo_listener before taking fastopenq.lock\nto avoid taking the lock for connections that did not use Fast Open.\n\nreqsk_fastopen_remove() clears tfo_listener while holding fastopenq.lock,\nthen reads req->sk. If inet_csk_accept() concurrently observes\ntfo_listener after it has been cleared, it skips fastopenq.lock and\ndrops the last reference to the request_sock. This can free the\nrequest_sock while reqsk_fastopen_remove() is still using it.\n\nIf the freed memory is reused for a new request_sock with req->sk ==\nNULL, the reset path in reqsk_fastopen_remove() can append the new\nrequest_sock to the original listener's list of requests that caused an\nRST. After the new request_sock is freed, the next append writes through\nthe stale rskq_rst_tail into freed memory.\n\nKASAN reported the following use-after-free when writing\nfastopenq->rskq_rst_tail->dl_next = req:\n\n  BUG: KASAN: slab-use-after-free in reqsk_fastopen_remove+0x142/0x210\n  Write of size 8 at addr ffff888108230688 by task swapper/5/0\n  ...\n  Call Trace:\n   <IRQ>\n   ...\n   reqsk_fastopen_remove+0x142/0x210\n   tcp_check_req+0x96f/0xdd0\n   ...\n   tcp_rcv_state_process+0x19c/0x26b0\n   ...\n   tcp_v4_do_rcv+0x16e/0x490\n   tcp_v4_rcv+0x14a0/0x1af0\n   ...\n   ip_protocol_deliver_rcu+0x39/0x1e0\n   ip_local_deliver_finish+0x124/0x1e0\n   ip_local_deliver+0xfb/0x1e0\n   ...\n   </IRQ>\n\nTo widen the race windows, mdelay(5) was added after newsk = req->sk,\nmdelay(20) after the if (req) reqsk_put(req) block, and mdelay(100)\nafter tcp_rsk(req)->tfo_listener = false. The KASAN report above was\nreproduced with this kernel.\n\nFor the lockless check, use tcp_sk(newsk)->syn_fastopen_child instead of\ntfo_listener, which reqsk_fastopen_remove() clears.\n\nsyn_fastopen_child is a field of the Fast Open child TCP socket\nreferenced by newsk, not of the request_sock. It is set before the child\nsocket is added to the accept queue. The paths that call\nreqsk_fastopen_remove() in response to a remote ACK or RST do not clear\nthis field.\n\ninet_csk_accept() uses this field to take fastopenq.lock only for Fast\nOpen child sockets and rechecks tfo_listener while holding the lock.\nConnections that did not use Fast Open continue to avoid the lock.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
+            "CVE-2026-143154": {
+                "cve_id": "CVE-2026-143154",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ntls: only install push_pending_record for a TX context\n\ntls_set_sw_offload() assigns ctx->push_pending_record for both\ndirections, but the hook is a TX-side dispatcher. On a socket whose TX\nside is HW offloaded, tls_set_device_offload() installs\ntls_device_push_pending_record(); any later TLS_RX setsockopt\noverwrites it with tls_sw_push_pending_record(), because\ntls_set_device_offload_rx() itself calls tls_set_sw_offload(sk, 0, NULL)\nfor the software half of a successful HW RX offload, and so does the\nfallback when the RX offload is declined (NIC with TX-only offload,\ntls_dev_add() failure).\n\nFrom then on tls_handle_open_record() (a TLS_SET_RECORD_TYPE cmsg after\na MSG_MORE send, or the close path with a pending writer) runs\ntls_sw_push_pending_record() against priv_ctx_tx, which is a\nstruct tls_offload_context_tx, not a struct tls_sw_context_tx, and\nreads open_rec from inside the offload context. On x86_64 without lock\ndebugging that field overlays sg_tx_data[2].dma_address, which is never\nset, so the push is silently skipped and the data buffered by the\nMSG_MORE send is later sent under the cmsg's record type, e.g.\napplication data in a handshake or alert record. Enabling\nCONFIG_DEBUG_SPINLOCK, CONFIG_DEBUG_LOCK_ALLOC and CONFIG_LOCKDEP, but\nnot CONFIG_LOCK_STAT, in the tested x86_64 configuration moves open_rec\nover sg_tx_data[5].page_link. Once populated, its page pointer and\nscatterlist flags are interpreted as a tls_rec pointer and dereferenced\nwhile reading msg_plaintext.sg.size.\n\nOnly set the hook when initialising the TX side.\n\nFound by code review while developing TLS 1.3 HW offload rekey support.\n\nTested with HW TLS TX and RX offload on Mellanox ConnectX-6 Dx (Crypto\nEnabled): after setting TLS_RX, send() \"AAAA\" with MSG_MORE, then\nsendmsg() \"BBBB\" with a TLS_SET_RECORD_TYPE cmsg for a handshake\nrecord. Without this patch the peer receives a single handshake record\n\"AAAABBBB\"; with it, an application data record \"AAAA\" followed by a\nhandshake record \"BBBB\".",
+                "severity": "LOW",
                 "status": "open",
                 "events": [
                     {
@@ -16865,11 +17034,50 @@
                     }
                 ]
             },
+            "CVE-2026-143162": {
+                "cve_id": "CVE-2026-143162",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nnet/mlx5e: SHAMPO, Disable end padding when relaxed ordering is supported\n\nWhen SHAMPO and relaxed ordering writes are enabled, aligned RQ end\npadding can corrupt received TCP data. Due to reordering, alignment\npadding written at the end of one packet can overwrite data from the\nnext packet.\n\nThe current RQ end padding selection avoids alignment padding for LRO,\nbut not for SHAMPO. Extend the condition to SHAMPO to prevent this\ncorruption.\n\nThe issue was observed in a two-host test using a BlueField-3 NIC and\nan NVIDIA H20 GPU. In the original test with MTU 1500, 354 of 400\ntransfers contained corrupted data before the fix. After applying this\nchange, all 400 transfers across eight message sizes from 32 KiB to\n4 MiB, with 50 transfers per size, completed successfully, with no\nincorrect bytes or corrupted intervals.",
+                "severity": "LOW",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
             "CVE-2026-143165": {
                 "cve_id": "CVE-2026-143165",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nnet: dst_metadata: fix memcmp overread in skb_metadata_dst_cmp\n\nCommit 3fcece12bc1b6 (\"net: store port/representator id in\nmetadata_dst\") dropped the options_len equality check when converting\nskb_metadata_dst_cmp() to a type switch, so the memcmp length is taken\nfrom skb a alone.  When skb b carries fewer options than a, the\ncomparison reads past b's allocation.\n\nHit in practice with Cilium geneve GRO aggregation, comparing an skb\ncarrying 12 bytes of tunnel options against one carrying none:\n\n  memcmp: detected buffer overflow: 108 byte read of buffer size 96\n  WARNING: CPU: 0 PID: 15 at lib/string_helpers.c:1036 __fortify_report\n   __fortify_panic+0x9/0x10\n   skb_metadata_dst_cmp+0x11b/0x120\n   dev_gro_receive+0x303/0x620\n   gro_cell_poll+0x67/0xa0\n\nRestore the check: unequal options_len means different metadata and no\naggregation; the memcmp only runs when both sides carry the same\noptions length.",
                 "severity": "HIGH",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
+            "CVE-2026-143168": {
+                "cve_id": "CVE-2026-143168",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nmm/page_alloc: snapshot the preferred zone against shrink rebuilds\n\nget_page_from_freelist() and alloc_pages_bulk_noprof() reread\nac->preferred_zoneref->zone at every use. Offlining a zone's last block\nrebuilds the zonelists in place, and the shrunk list's NULL terminator\ncan land on the preferred slot mid-walk:\n\n  CPU 0                             CPU 1\n  get_page_from_freelist(GFP_KERNEL | __GFP_THISNODE)\n    zone = NORMAL (slot 1)\n                                    offline_pages()\n                                      build_all_zonelists()\n                                        [MOVABLE, NORMAL, NULL]\n                                        -> [NORMAL, NULL]\n    rmqueue(zonelist_zone(slot 1), zone)\n      zone_statistics(NULL, zone)\n\n  BUG: kernel NULL pointer dereference, address: 0000000000000060\n  RIP: 0010:get_page_from_freelist+0x6a5/0x15f0\n  Call Trace:\n   __alloc_frozen_pages_noprof+0x125/0x330\n\nRead the slot once. Zones are never freed, so a stale zone is safe, and\na NULL slot fails the same way as walking off the end.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
+            "CVE-2026-143169": {
+                "cve_id": "CVE-2026-143169",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nmm/page_alloc: keep the pagesets of an empty zone\n\nWhen the last memory of a zone goes offline, zone_pcp_reset() frees\nzone->per_cpu_pageset and zone->per_cpu_zonestats. Nothing waits for those\nwho found the zone populated and still use the two pointers. They take\nneither the memory hotplug lock nor any other lock which offline_pages()\nholds, and some of them can sleep:\n\n  CPU0 vmstat_update()                CPU1 offline_pages()\n  refresh_cpu_vm_stats()\n    for_each_populated_zone(zone)\n      pcp = zone->per_cpu_pageset\n      cond_resched()\n                                      adjust_present_page_count()\n                                      zone_pcp_reset(zone)\n                                        free_percpu(zone->per_cpu_pageset)\n      decay_pcp_high(zone, pcp)\n      __this_cpu_write(pcp->expire, 0)\n\nThe same goes for drain_all_pages(NULL), which takes pcp->lock, for\nzone_pcp_update(), show_free_areas() and the readers and writers of the\nzonestats. If the per-cpu memory has got a new owner in the meantime, it\nis corrupted.\n\nThe pagesets are only freed because setup_zone_pageset() would otherwise\nleak them when the zone gets memory again. Keep them instead and let\nsetup_zone_pageset() and zone_pcp_init() use them again, like it is done\nwith pgdat->per_cpu_nodestats. Their lists are empty, and their limits\nhave been calculated for a zone without memory by the\ninit_per_zone_wmark_min() of offline_pages(), which is what\nsetup_zone_pageset() would come up with as well.",
+                "severity": "MEDIUM",
                 "status": "open",
                 "events": [
                     {
@@ -16982,6 +17190,19 @@
                     }
                 ]
             },
+            "CVE-2026-143219": {
+                "cve_id": "CVE-2026-143219",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nnet: protect negative destination advice with RCU\n\nSO_CNX_ADVICE calls __dst_negative_advice() while holding the socket\nlock. Connected UDP sends can still invalidate or replace sk_dst_cache\nwithout that lock. A concurrent sk_dst_check() can drop the final\ndestination reference and allow an RCU callback to destroy it while\n__dst_negative_advice() retains only a borrowed pointer. This can cause\na use-after-free while accessing dst->ops or running the negative_advice\ncallback.\n\nThe writer-side ordering fixed by commit 92f1655aa2b2 (\"net: fix\n__dst_negative_advice() race\") does not protect this reader from an\nindependent cache replacement.\n\nHold an RCU read-side critical section across the lookup and callback.\nThis follows the datagram release callbacks and covers IPv4, IPv6, and\nXFRM advice without changing cache-reset or reference-ownership rules.",
+                "severity": "HIGH",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
             "CVE-2026-143221": {
                 "cve_id": "CVE-2026-143221",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
@@ -16999,6 +17220,19 @@
                 "cve_id": "CVE-2026-143223",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\naf_unix: Convert unsigned long to u64 for GC.\n\nLim Chanyoun reported that unix_vertex_max_scc_index could\nwrap around on 32-bit kernels, which confuses GC into purging\na live socket receive queue.\n\nI apparently designed GC with u64 in mind to avoid wraparound. [0]\n\nLet's make it true on 32-bit kernels.\n\nNote that unix_vertex.{out_degree,index} are converted for\nconsistency; they are bounded by the number of allocated\nobjects and do not exceed UINT_MAX on 32-bit kernels.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
+            "CVE-2026-143225": {
+                "cve_id": "CVE-2026-143225",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nnet: raw: fix ICMP unreachable sent when receive queue is full\n\nIt's found in a raw socket application. When the application doesn't\nread packets in time, the client receives ICMP Protocol Unreachable,\nwhich makes the client abort the session.\n\nThe reason is that the server hits the sk_rcvbuf limit, and\nraw_v4_input() skips the socket before setting 'delivered', so it\nreturns 0. Then ip_protocol_deliver_rcu() sees 'raw' is 0, thinks no one\nhandles this protocol and calls icmp_send() to send ICMP Protocol\nUnreachable.\n\nIPv6 has the same issue, ip6_protocol_deliver_rcu() sends ICMPv6\nParameter Problem instead.\n\nAlso, we'd better run icmp_filter() and ip_mc_sf_allow() (icmpv6_filter()\nfor IPv6) before we check sk_rcvbuf, otherwise packets rejected by\nICMP_FILTER/ICMPV6_FILTER or the multicast filter are counted in\nsk_drops. So move the check right before skb_clone().",
                 "severity": "MEDIUM",
                 "status": "open",
                 "events": [
@@ -17177,6 +17411,32 @@
                     }
                 ]
             },
+            "CVE-2026-143262": {
+                "cve_id": "CVE-2026-143262",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ntcp: ipv6: free ireq->ipv6_opt after an RCU grace period\n\nireq->ipv6_opt is only set by calipso_req_setattr(), when a CALIPSO\nNetLabel mapping is configured.\n\nRequest socket migration (net.ipv4.tcp_migrate_req=1, or a\nBPF_SK_REUSEPORT_SELECT_OR_MIGRATE program) clones the request\nsocket with inet_reqsk_clone(), so that the old request socket and\nits clone share the same ipv6_opt, then reqsk_migrate_reset() clears\nthe pointer in the old one.\n\nAnother cpu holding a reference on the old request socket can still\nbe using these options, sending a SYNACK from tcp_v6_send_synack()\nor creating a child in tcp_v6_syn_recv_sock(), when the clone\nis freed. tcp_v6_reqsk_destructor() frees ipv6_opt with a plain\nkfree(), leading to a use-after-free.\n\nBoth readers already run under RCU, like their IPv4 counterparts.\nUse kfree_rcu() in tcp_v6_reqsk_destructor(), as commit e3f33b0a1d89\n(\"ipv4: free inet_opt and ireq_opt after an RCU grace period\") did\nfor ireq_opt.",
+                "severity": "HIGH",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
+            "CVE-2026-143266": {
+                "cve_id": "CVE-2026-143266",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nnetfilter: x_tables: check target name before accessing verdict\n\nNon-standard targets may contain only struct xt_entry_target.\nmark_source_chains() nevertheless reads the target as an\nxt_standard_target before checking its name, potentially reading four\nbytes beyond a header-only target.\n\nCheck that the target is standard before reading its verdict.\nNon-standard targets remain handled as fallthrough rules.\n\nSee the following KASAN trace:\n\nBUG: KASAN: slab-out-of-bounds in translate_table+0x1660/0x1a40 [ip6_tables]\nRead of size 4 at addr ffff88800ed56ff8 by task rep/432\n\nCall Trace:\n kasan_report+0xfa/0x120\n translate_table+0x1660/0x1a40 [ip6_tables]\n do_ip6t_set_ctl+0x667/0xa76 [ip6_tables]\n nf_setsockopt+0x77/0xd0\n do_sock_setsockopt+0x118/0x490\n __sys_setsockopt+0xe4/0x160\n __x64_sys_setsockopt+0xbd/0x190\n do_syscall_64+0xde/0x4f0\n entry_SYSCALL_64_after_hwframe+0x77/0x7f\n\nAllocated by task 432:\n kasan_save_stack+0x2f/0x50\n __kasan_kmalloc+0x7f/0x90\n __kvmalloc_node_noprof+0x1b1/0x5c0\n xt_alloc_table_info+0x3c/0xa0\n do_ip6t_set_ctl+0x5ee/0xa76 [ip6_tables]\n nf_setsockopt+0x77/0xd0\n do_sock_setsockopt+0x118/0x490\n __sys_setsockopt+0xe4/0x160\n __x64_sys_setsockopt+0xbd/0x190\n do_syscall_64+0xde/0x4f0\n entry_SYSCALL_64_after_hwframe+0x77/0x7f",
+                "severity": "LOW",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
             "CVE-2026-143271": {
                 "cve_id": "CVE-2026-143271",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
@@ -17312,6 +17572,19 @@
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nipv6: fix fib6 walker UAF on NLM_F_REPLACE\n\nfib6_walker uses w->leaf to remember the next fib6_info to dump, so an\nRTM_GETROUTE dump can continue there on the next recvmsg().  This\nassumes that whoever removes a route from the tree also updates the\nwalkers pointing at it.  fib6_del_route() does: it moves w->leaf to\nthe next route.  The NLM_F_REPLACE branch of fib6_add_rt2node() does\nnot: it removes the old route, fib6_add() frees it, and w->leaf keeps\npointing at the freed object.\n\nThe fn_sernum version check in fib6_dump_table() normally protects\nagainst resuming on a stale w->leaf, but it can be bypassed:\nip6_link_failure() resets fn_sernum to -1 when the default route\nfails, which an unprivileged user in a user+net namespace can cause:\n\n  1) link failure            fn_sernum = -1\n  2) dump pauses on route R\n  3) replace R               fn_sernum changed, R freed\n  4) link failure            fn_sernum = -1\n  5) dump resumes            -1 == -1, reads freed R  <- UAF\n\n  BUG: KASAN: slab-use-after-free in rt6_fill_node+0x1c22/0x2cd0\n  Read of size 4 at addr ff11000011fa0064 by task poc/101\n   rt6_fill_node <- rt6_dump_route\n\nFix by adjusting walkers separately for replacement and deletion.\nFor replacement, add fib6_walkers_replace_leaf() points w->leaf\nat the new route. For deletion and ECMP sibling removal,\nfib6_walkers_skip_rt() calls fib6_walkers_replace_leaf() with the\nnext route. Reset w->skip_in_node when updating w->leaf, and set\nw->state to FWS_U when no next route remains.",
                 "severity": "HIGH",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
+            "CVE-2026-143350": {
+                "cve_id": "CVE-2026-143350",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nbpf: lwt: Free the skb when bpf_xmit() fails to expand the headroom\n\nWhen an LWT xmit program returns BPF_OK, bpf_xmit() makes sure that\nthe skb still has room for the link layer header. If\npskb_expand_head() fails there, bpf_xmit() returns -ENOMEM without\nfreeing the skb. Its callers, lwtunnel_xmit() and then\nip_finish_output2() or ip6_finish_output2(), take any return value\nother than LWTUNNEL_XMIT_CONTINUE to mean that the skb has been\nconsumed, so nothing frees it.\n\nEach such failure leaks the skb, together with what it holds: its dst\nand its charge to the sending socket, so the socket is never freed\neither. The other error paths of bpf_xmit() (BPF_DROP, an illegal\nreturn code, a changed protocol, a failed reroute) all free the skb.\n\nFree it here too.\n\nThe leak was found with kbound, a static analysis prototype for\nownership mismatches at kernel interfaces, on v7.2.12; it is present in\nmainline.\n\nBuild-tested with x86_64 and arm64 allmodconfig (W=1, sparse): no new\nwarnings. Run-tested on QEMU (x86_64, KVM) with KASAN: a route through a\ndummy device with an LWT xmit program that pushes one byte with\nbpf_skb_change_head(), so the headroom check has to expand the head, and\nfailslab limited to allocations under bpf_xmit(). Each of 10 pings then\nfails with ENOMEM. Without this patch each leaves a raw socket behind\n(RAW slab objects 6 -> 16); with it none does (6 -> 6), and nothing else\nis reported. Without injection both kernels go from 6 to 6.",
+                "severity": "LOW",
                 "status": "open",
                 "events": [
                     {
