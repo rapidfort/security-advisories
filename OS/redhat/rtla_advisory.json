@@ -25306,24 +25306,6 @@
                     }
                 ]
             },
-            "CVE-2026-139683": {
-                "cve_id": "CVE-2026-139683",
-                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
-                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nmd: reject v0.90 arrays with too many devices\n\nThe v0.90 superblock has room for MD_SB_DISKS device descriptors, but\nsuper_90_load() only rejects nonpositive raid_disks values. A crafted\nsuperblock can therefore copy a larger value into mddev->raid_disks. When\nmetadata is next updated, super_90_sync() walks sb->disks[] up to that\ncount and reads and writes beyond the 4 KiB superblock buffer.\n\nA checksum-valid RAID1 member advertising 64 devices can be assembled by\nmdadm --incremental --run. The first write to the array then produces\nout-of-bounds writes from super_90_sync() under KASAN.\n\nReject device counts that cannot be represented by the v0.90 format while\nloading the superblock.",
-                "severity": "HIGH",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "0",
-                        "identifier": "el10"
-                    },
-                    {
-                        "introduced": "6.17.1-300.fc43",
-                        "identifier": "fc43",
-                        "fixed": "7.3.7-101.fc43"
-                    }
-                ]
-            },
             "CVE-2026-139684": {
                 "cve_id": "CVE-2026-139684",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
@@ -35048,24 +35030,6 @@
                 "cve_id": "CVE-2026-143637",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/vmwgfx: fix NULL pointer dereference in vmw_validation_bo_fence()\n\nIf vmw_execbuf_fence_commands() call fails in\nvmw_kms_helper_validation_finish(), it sets *p_fence = NULL. If\nctx->bo_list is not empty, the caller, vmw_kms_helper_validation_finish(),\npasses the fence through a chain of functions to dma_fence_is_array(),\nwhich causes a NULL pointer dereference in dma_fence_is_array():\n\nvmw_kms_helper_validation_finish() // pass NULL fence\n  vmw_validation_done()\n    vmw_validation_bo_fence()\n      ttm_eu_fence_buffer_objects() // pass NULL fence\n        dma_resv_add_fence()\n          dma_fence_is_container()\n            dma_fence_is_array() // NULL deref\n\nFix this by adding a NULL check in vmw_validation_bo_fence(): if the fence\nis NULL, fall back to ttm_eu_backoff_reservation()to safely release\nthe buffer object reservations without attempting to add a NULL fence to\ndma_resv. This is safe because when fence is NULL, vmw_fallback_wait()\nhas already been called inside vmw_execbuf_fence_commands() to synchronize\nthe GPU.\n\nFound by Linux Verification Center (linuxtesting.org) with SVACE.",
-                "severity": "UNKNOWN",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "0",
-                        "identifier": "el10"
-                    },
-                    {
-                        "introduced": "6.17.1-300.fc43",
-                        "identifier": "fc43",
-                        "fixed": "7.3.7-101.fc43"
-                    }
-                ]
-            },
-            "CVE-2026-143638": {
-                "cve_id": "CVE-2026-143638",
-                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
-                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/vmwgfx: Erase the detached resource entry on resource release\n\nvmw_bo_add_detached_resource() stores a raw struct vmw_resource pointer in\nbo->detached_resources without taking a reference on the resource, and the\nonly place that erases the entry again is vmw_resource_mob_attach(). A\nresource that is never validated, and therefore never attached to its\nbacking mob, keeps its entry until the buffer object itself is destroyed.\n\nvmw_resource_release() detaches the resource from the mob RB tree and drops\nits reference on the backing buffer object, but leaves the\ndetached_resources entry in place. Userspace can hold an independent GEM\nhandle on that buffer object, either because DRM_VMW_GB_SURFACE_CREATE\nreturned one in rep.buffer_handle, or because DRM_VMW_GB_SURFACE_REF minted\none with drm_gem_handle_create(). The buffer object then outlives the\nsurface while still holding a pointer to freed memory.\n\nAny later surface lookup for that buffer object dereferences it:\n\n  vmw_prime_handle_to_fd()\n    vmw_lookup_surface_handle_for_buffer()\n      vmw_lookup_user_surface_for_buffer()\n        vmw_bo_surface()\n          res->func->res_type\t\t<-- use-after-free read\n\nvmw_bo_surface() walks detached_resources before the mob RB tree, so the\nstale entry is matched first. The kref_get_unless_zero() in\nvmw_lookup_user_surface_for_buffer() does not help here: it runs after\nthe dereference, and struct vmw_user_surface is freed with kfree_rcu()\non a slab that is not SLAB_TYPESAFE_BY_RCU, so the memory is handed out\nto unrelated allocations once the grace period elapses.\n\nA sequence that reaches this from userspace is to create a guest-backed\nsurface with drm_vmw_surface_flag_create_buffer, never validate it,\nrelease it with DRM_VMW_UNREF_SURFACE, and then call\nDRM_IOCTL_PRIME_HANDLE_TO_FD on the buffer handle returned by the create\nioctl. All of the ioctls involved are DRM_RENDER_ALLOW.\n\nErase the entry next to the existing vmw_resource_mob_detach() call, so\nthat a released resource is removed from both containers, mirroring what\nvmw_resource_mob_attach() does. The dumb buffer teardown path in\nvmw_bo_free() clears res->guest_memory_bo before dropping its surface\nreference, so it does not reach this code and is unaffected.\n\n[zack: rebased; dropped the v7.2-rc4 analysis note from the commit message]",
                 "severity": "UNKNOWN",
                 "status": "open",
                 "events": [
@@ -57262,24 +57226,6 @@
                 "cve_id": "CVE-2026-64365",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nHID: letsketch: fix UAF on inrange_timer at driver unbind\n\nletsketch_driver does not provide a .remove callback, but\nletsketch_probe() arms a per-device timer:\n\n    timer_setup(&data->inrange_timer, letsketch_inrange_timeout, 0);\n\nThe timer is re-armed from letsketch_raw_event() with a 100 ms\ntimeout on every pen-in-range report, and its callback dereferences\ndata->input_tablet to deliver a synthetic BTN_TOOL_PEN release.\n\nletsketch_data is allocated with devm_kzalloc(), and its input_dev\nfields are devm-allocated via letsketch_setup_input_tablet().  On\ndevice unbind (USB unplug or rmmod), the HID core runs its default\nteardown and devm cleanup frees both letsketch_data and the input\ndevices.  Because no .remove callback exists, nothing drains the\ntimer first: if raw_event armed it within ~100 ms of the unbind,\nthe pending timer fires on freed memory.  This is a UAF read of\ndata and of data->input_tablet, followed by input_report_key() /\ninput_sync() into the freed input_dev.\n\nThe same problem can occur on the probe error path: if\nhid_hw_start() enabled I/O on an always-poll-quirk device and then\nfailed, raw_event may have armed the timer before devm releases\ndata.\n\nFix by adding a .remove callback that calls hid_hw_stop() first.\nhid_hw_stop() synchronously kills the URBs that deliver raw_event(),\nso once it returns no path can re-arm the timer.  timer_shutdown_sync()\nthen drains any in-flight callback and permanently disables further\nmod_timer() calls.  Apply the same timer_shutdown_sync() in the probe\nerror path so the timer is guaranteed not to outlive data.",
-                "severity": "HIGH",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "0",
-                        "identifier": "el10"
-                    },
-                    {
-                        "introduced": "6.17.1-300.fc43",
-                        "identifier": "fc43",
-                        "fixed": "7.3.7-101.fc43"
-                    }
-                ]
-            },
-            "CVE-2026-64366": {
-                "cve_id": "CVE-2026-64366",
-                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
-                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nHID: wacom: fix slab-out-of-bounds write in wacom_wac_queue_insert\n\nwacom_wac_queue_insert() calls kfifo_skip() in a loop when the kfifo\ndoesn't have enough space for the incoming report. If the kfifo is\nempty, kfifo_skip() reads stale data left in the kmalloc'd buffer\nvia __kfifo_peek_n() and interprets it as a record length, advancing\nfifo->out by that garbage value. This corrupts the internal kfifo\nstate, causing kfifo_unused() to return a value much larger than the\nactual buffer size, which bypasses __kfifo_in_r()'s guard:\n\n  if (len + recsize > kfifo_unused(fifo))\n      return 0;\n\nkfifo_copy_in() then performs an out-of-bounds memcpy, writing up to\n3842 bytes past the 256-byte buffer.\n\nAdd a !kfifo_is_empty() condition to the while loop so kfifo_skip()\nis never called on an empty fifo, and check the return value of\nkfifo_in() to reject reports that are too large for the fifo.",
                 "severity": "HIGH",
                 "status": "open",
                 "events": [
@@ -101386,24 +101332,6 @@
                     }
                 ]
             },
-            "CVE-2026-99491": {
-                "cve_id": "CVE-2026-99491",
-                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
-                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nHID: wacom: Fix Use-After-Free in wacom_intuos_pad\n\nwacom_intuos_pad() accesses wacom->shared->touch_input locklessly\ninside the interrupt handler context.  If the Touch sibling device\nis disconnected, wacom_remove_shared_data() clears 'touch_input'\noutside any lock, creating a Time-of-Check to Time-of-Use (TOCTOU)\nrace condition where a preempted reader in interrupt context\ndereferences the freed pointer, leading to a Use-After-Free.\n\nResolve this by introducing RCU protection for the touch_input\npointer:\n\n - Annotate 'touch_input' in wacom_shared struct with __rcu\n - Wrap all lockless readers in wacom_wac.c with guard(rcu)() and\n   rcu_dereference() using a unified wacom_report_touch_mute()\n   helper\n - Update writers in wacom_sys.c using rcu_assign_pointer()\n - Call synchronize_rcu() in wacom_remove_shared_data() to ensure\n   all active RCU readers have finished before the input device is\n   freed\n\nAlso wrap wacom_set_shared_values() and touch/pen assignments in\nwacom_add_shared_data() inside the wacom_udev_list_lock to serialize\nconcurrent probe assignments, and verify that 'shared->touch == hdev'\nbefore setting touch_input to prevent concurrent sibling probe state\ndesynchronization.",
-                "severity": "UNKNOWN",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "0",
-                        "identifier": "el10"
-                    },
-                    {
-                        "introduced": "6.17.1-300.fc43",
-                        "identifier": "fc43",
-                        "fixed": "7.3.7-101.fc43"
-                    }
-                ]
-            },
             "CVE-2026-99492": {
                 "cve_id": "CVE-2026-99492",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
@@ -101841,24 +101769,6 @@
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nassoc_array: keep gc's cleanup out of the live tree on allocation failure\n\nassoc_array_gc() builds a copy of the tree.  Where the copy reaches a\nshortcut, it allocates the copy of the shortcut with kmalloc_flex(),\nfills it with memcpy(), links it into the new tree, and only then\nallocates the copy of the node after it.  The memcpy() leaves the new\nshortcut's next_node pointing at the old tree's node, so if that second\nallocation fails, the cleanup, assoc_array_destroy_subtree() on the new\ntree, follows the new shortcut into the old tree, and the BUG_ON() on\nthe old node's back pointer fires.\n\nAllocate the node first, and the shortcut once the node exists, freeing\nthe node again if the shortcut cannot be allocated.  A copied shortcut\nis then only linked into the new tree when the copy of its node is there\nto follow it.  Nothing else changes: with no allocation failing, the\ntrees gc builds are the same as before.\n\nFound by a userspace test that makes each allocation of each operation\nfail in turn.",
                 "severity": "UNKNOWN",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "0",
-                        "identifier": "el10"
-                    },
-                    {
-                        "introduced": "6.17.1-300.fc43",
-                        "identifier": "fc43",
-                        "fixed": "7.3.7-101.fc43"
-                    }
-                ]
-            },
-            "CVE-2026-99567": {
-                "cve_id": "CVE-2026-99567",
-                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
-                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nassoc_array: don't chain a new shortcut onto an existing one\n\nWhen a full node's leaves and the new key all share the node's segment,\nassoc_array_insert_into_terminal_node() replaces the node with a\nshortcut to a pair of new nodes.  If the node is itself the target of a\nshortcut, the new shortcut is installed as that shortcut's next node,\nand a shortcut leading to a shortcut is something nothing expects:\nassoc_array_walk() indexes the second one as a node, and\nassoc_array_apply_edit() hits the BUG_ON() in the loop that adjusts\nnr_leaves_on_branch, on that same insertion.\n\nDeletion gets a node there.  When the subtree below a shortcut shrinks\nenough, assoc_array_delete() collapses it into one node below the\nshortcut, and the leaves it collects can all share that node's segment.\nThe next key that shares it too takes this path.  Eighteen insertions\nand a deletion are enough: sixteen keys that agree on bits 0-11, one\nthat leaves them at bit 8 and is deleted again, and one more that agrees\nwith the sixteen.\n\nHave the new shortcut replace the one in front of the node as well.\nassoc_array_insert_shortcut() gives it that shortcut's back pointer and\nparent slot, so the caller installs it where that one was, and excises\nthe old shortcut along with the node, which takes a second entry in\nexcised_meta[].  The new shortcut's index key comes from the new key up\nto the new skip level, so it covers what the old one did.\n\nFound by a userspace test doing random insertions and deletions on keys\nthat share long prefixes; a targeted case builds a shortcut, deletes\ndown to the collapse and inserts one more key.",
-                "severity": "HIGH",
                 "status": "open",
                 "events": [
                     {
@@ -131112,24 +131022,6 @@
                     }
                 ]
             },
-            "CVE-2026-139683": {
-                "cve_id": "CVE-2026-139683",
-                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
-                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nmd: reject v0.90 arrays with too many devices\n\nThe v0.90 superblock has room for MD_SB_DISKS device descriptors, but\nsuper_90_load() only rejects nonpositive raid_disks values. A crafted\nsuperblock can therefore copy a larger value into mddev->raid_disks. When\nmetadata is next updated, super_90_sync() walks sb->disks[] up to that\ncount and reads and writes beyond the 4 KiB superblock buffer.\n\nA checksum-valid RAID1 member advertising 64 devices can be assembled by\nmdadm --incremental --run. The first write to the array then produces\nout-of-bounds writes from super_90_sync() under KASAN.\n\nReject device counts that cannot be represented by the v0.90 format while\nloading the superblock.",
-                "severity": "HIGH",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "0",
-                        "identifier": "el9"
-                    },
-                    {
-                        "introduced": "6.17.1-300.fc43",
-                        "identifier": "fc43",
-                        "fixed": "7.3.7-101.fc43"
-                    }
-                ]
-            },
             "CVE-2026-139684": {
                 "cve_id": "CVE-2026-139684",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
@@ -140854,24 +140746,6 @@
                 "cve_id": "CVE-2026-143637",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/vmwgfx: fix NULL pointer dereference in vmw_validation_bo_fence()\n\nIf vmw_execbuf_fence_commands() call fails in\nvmw_kms_helper_validation_finish(), it sets *p_fence = NULL. If\nctx->bo_list is not empty, the caller, vmw_kms_helper_validation_finish(),\npasses the fence through a chain of functions to dma_fence_is_array(),\nwhich causes a NULL pointer dereference in dma_fence_is_array():\n\nvmw_kms_helper_validation_finish() // pass NULL fence\n  vmw_validation_done()\n    vmw_validation_bo_fence()\n      ttm_eu_fence_buffer_objects() // pass NULL fence\n        dma_resv_add_fence()\n          dma_fence_is_container()\n            dma_fence_is_array() // NULL deref\n\nFix this by adding a NULL check in vmw_validation_bo_fence(): if the fence\nis NULL, fall back to ttm_eu_backoff_reservation()to safely release\nthe buffer object reservations without attempting to add a NULL fence to\ndma_resv. This is safe because when fence is NULL, vmw_fallback_wait()\nhas already been called inside vmw_execbuf_fence_commands() to synchronize\nthe GPU.\n\nFound by Linux Verification Center (linuxtesting.org) with SVACE.",
-                "severity": "UNKNOWN",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "0",
-                        "identifier": "el9"
-                    },
-                    {
-                        "introduced": "6.17.1-300.fc43",
-                        "identifier": "fc43",
-                        "fixed": "7.3.7-101.fc43"
-                    }
-                ]
-            },
-            "CVE-2026-143638": {
-                "cve_id": "CVE-2026-143638",
-                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
-                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/vmwgfx: Erase the detached resource entry on resource release\n\nvmw_bo_add_detached_resource() stores a raw struct vmw_resource pointer in\nbo->detached_resources without taking a reference on the resource, and the\nonly place that erases the entry again is vmw_resource_mob_attach(). A\nresource that is never validated, and therefore never attached to its\nbacking mob, keeps its entry until the buffer object itself is destroyed.\n\nvmw_resource_release() detaches the resource from the mob RB tree and drops\nits reference on the backing buffer object, but leaves the\ndetached_resources entry in place. Userspace can hold an independent GEM\nhandle on that buffer object, either because DRM_VMW_GB_SURFACE_CREATE\nreturned one in rep.buffer_handle, or because DRM_VMW_GB_SURFACE_REF minted\none with drm_gem_handle_create(). The buffer object then outlives the\nsurface while still holding a pointer to freed memory.\n\nAny later surface lookup for that buffer object dereferences it:\n\n  vmw_prime_handle_to_fd()\n    vmw_lookup_surface_handle_for_buffer()\n      vmw_lookup_user_surface_for_buffer()\n        vmw_bo_surface()\n          res->func->res_type\t\t<-- use-after-free read\n\nvmw_bo_surface() walks detached_resources before the mob RB tree, so the\nstale entry is matched first. The kref_get_unless_zero() in\nvmw_lookup_user_surface_for_buffer() does not help here: it runs after\nthe dereference, and struct vmw_user_surface is freed with kfree_rcu()\non a slab that is not SLAB_TYPESAFE_BY_RCU, so the memory is handed out\nto unrelated allocations once the grace period elapses.\n\nA sequence that reaches this from userspace is to create a guest-backed\nsurface with drm_vmw_surface_flag_create_buffer, never validate it,\nrelease it with DRM_VMW_UNREF_SURFACE, and then call\nDRM_IOCTL_PRIME_HANDLE_TO_FD on the buffer handle returned by the create\nioctl. All of the ioctls involved are DRM_RENDER_ALLOW.\n\nErase the entry next to the existing vmw_resource_mob_detach() call, so\nthat a released resource is removed from both containers, mirroring what\nvmw_resource_mob_attach() does. The dumb buffer teardown path in\nvmw_bo_free() clears res->guest_memory_bo before dropping its surface\nreference, so it does not reach this code and is unaffected.\n\n[zack: rebased; dropped the v7.2-rc4 analysis note from the commit message]",
                 "severity": "UNKNOWN",
                 "status": "open",
                 "events": [
@@ -163068,24 +162942,6 @@
                 "cve_id": "CVE-2026-64365",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nHID: letsketch: fix UAF on inrange_timer at driver unbind\n\nletsketch_driver does not provide a .remove callback, but\nletsketch_probe() arms a per-device timer:\n\n    timer_setup(&data->inrange_timer, letsketch_inrange_timeout, 0);\n\nThe timer is re-armed from letsketch_raw_event() with a 100 ms\ntimeout on every pen-in-range report, and its callback dereferences\ndata->input_tablet to deliver a synthetic BTN_TOOL_PEN release.\n\nletsketch_data is allocated with devm_kzalloc(), and its input_dev\nfields are devm-allocated via letsketch_setup_input_tablet().  On\ndevice unbind (USB unplug or rmmod), the HID core runs its default\nteardown and devm cleanup frees both letsketch_data and the input\ndevices.  Because no .remove callback exists, nothing drains the\ntimer first: if raw_event armed it within ~100 ms of the unbind,\nthe pending timer fires on freed memory.  This is a UAF read of\ndata and of data->input_tablet, followed by input_report_key() /\ninput_sync() into the freed input_dev.\n\nThe same problem can occur on the probe error path: if\nhid_hw_start() enabled I/O on an always-poll-quirk device and then\nfailed, raw_event may have armed the timer before devm releases\ndata.\n\nFix by adding a .remove callback that calls hid_hw_stop() first.\nhid_hw_stop() synchronously kills the URBs that deliver raw_event(),\nso once it returns no path can re-arm the timer.  timer_shutdown_sync()\nthen drains any in-flight callback and permanently disables further\nmod_timer() calls.  Apply the same timer_shutdown_sync() in the probe\nerror path so the timer is guaranteed not to outlive data.",
-                "severity": "HIGH",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "0",
-                        "identifier": "el9"
-                    },
-                    {
-                        "introduced": "6.17.1-300.fc43",
-                        "identifier": "fc43",
-                        "fixed": "7.3.7-101.fc43"
-                    }
-                ]
-            },
-            "CVE-2026-64366": {
-                "cve_id": "CVE-2026-64366",
-                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
-                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nHID: wacom: fix slab-out-of-bounds write in wacom_wac_queue_insert\n\nwacom_wac_queue_insert() calls kfifo_skip() in a loop when the kfifo\ndoesn't have enough space for the incoming report. If the kfifo is\nempty, kfifo_skip() reads stale data left in the kmalloc'd buffer\nvia __kfifo_peek_n() and interprets it as a record length, advancing\nfifo->out by that garbage value. This corrupts the internal kfifo\nstate, causing kfifo_unused() to return a value much larger than the\nactual buffer size, which bypasses __kfifo_in_r()'s guard:\n\n  if (len + recsize > kfifo_unused(fifo))\n      return 0;\n\nkfifo_copy_in() then performs an out-of-bounds memcpy, writing up to\n3842 bytes past the 256-byte buffer.\n\nAdd a !kfifo_is_empty() condition to the while loop so kfifo_skip()\nis never called on an empty fifo, and check the return value of\nkfifo_in() to reject reports that are too large for the fifo.",
                 "severity": "HIGH",
                 "status": "open",
                 "events": [
@@ -207192,24 +207048,6 @@
                     }
                 ]
             },
-            "CVE-2026-99491": {
-                "cve_id": "CVE-2026-99491",
-                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
-                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nHID: wacom: Fix Use-After-Free in wacom_intuos_pad\n\nwacom_intuos_pad() accesses wacom->shared->touch_input locklessly\ninside the interrupt handler context.  If the Touch sibling device\nis disconnected, wacom_remove_shared_data() clears 'touch_input'\noutside any lock, creating a Time-of-Check to Time-of-Use (TOCTOU)\nrace condition where a preempted reader in interrupt context\ndereferences the freed pointer, leading to a Use-After-Free.\n\nResolve this by introducing RCU protection for the touch_input\npointer:\n\n - Annotate 'touch_input' in wacom_shared struct with __rcu\n - Wrap all lockless readers in wacom_wac.c with guard(rcu)() and\n   rcu_dereference() using a unified wacom_report_touch_mute()\n   helper\n - Update writers in wacom_sys.c using rcu_assign_pointer()\n - Call synchronize_rcu() in wacom_remove_shared_data() to ensure\n   all active RCU readers have finished before the input device is\n   freed\n\nAlso wrap wacom_set_shared_values() and touch/pen assignments in\nwacom_add_shared_data() inside the wacom_udev_list_lock to serialize\nconcurrent probe assignments, and verify that 'shared->touch == hdev'\nbefore setting touch_input to prevent concurrent sibling probe state\ndesynchronization.",
-                "severity": "UNKNOWN",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "0",
-                        "identifier": "el9"
-                    },
-                    {
-                        "introduced": "6.17.1-300.fc43",
-                        "identifier": "fc43",
-                        "fixed": "7.3.7-101.fc43"
-                    }
-                ]
-            },
             "CVE-2026-99492": {
                 "cve_id": "CVE-2026-99492",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
@@ -207647,24 +207485,6 @@
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nassoc_array: keep gc's cleanup out of the live tree on allocation failure\n\nassoc_array_gc() builds a copy of the tree.  Where the copy reaches a\nshortcut, it allocates the copy of the shortcut with kmalloc_flex(),\nfills it with memcpy(), links it into the new tree, and only then\nallocates the copy of the node after it.  The memcpy() leaves the new\nshortcut's next_node pointing at the old tree's node, so if that second\nallocation fails, the cleanup, assoc_array_destroy_subtree() on the new\ntree, follows the new shortcut into the old tree, and the BUG_ON() on\nthe old node's back pointer fires.\n\nAllocate the node first, and the shortcut once the node exists, freeing\nthe node again if the shortcut cannot be allocated.  A copied shortcut\nis then only linked into the new tree when the copy of its node is there\nto follow it.  Nothing else changes: with no allocation failing, the\ntrees gc builds are the same as before.\n\nFound by a userspace test that makes each allocation of each operation\nfail in turn.",
                 "severity": "UNKNOWN",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "0",
-                        "identifier": "el9"
-                    },
-                    {
-                        "introduced": "6.17.1-300.fc43",
-                        "identifier": "fc43",
-                        "fixed": "7.3.7-101.fc43"
-                    }
-                ]
-            },
-            "CVE-2026-99567": {
-                "cve_id": "CVE-2026-99567",
-                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
-                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nassoc_array: don't chain a new shortcut onto an existing one\n\nWhen a full node's leaves and the new key all share the node's segment,\nassoc_array_insert_into_terminal_node() replaces the node with a\nshortcut to a pair of new nodes.  If the node is itself the target of a\nshortcut, the new shortcut is installed as that shortcut's next node,\nand a shortcut leading to a shortcut is something nothing expects:\nassoc_array_walk() indexes the second one as a node, and\nassoc_array_apply_edit() hits the BUG_ON() in the loop that adjusts\nnr_leaves_on_branch, on that same insertion.\n\nDeletion gets a node there.  When the subtree below a shortcut shrinks\nenough, assoc_array_delete() collapses it into one node below the\nshortcut, and the leaves it collects can all share that node's segment.\nThe next key that shares it too takes this path.  Eighteen insertions\nand a deletion are enough: sixteen keys that agree on bits 0-11, one\nthat leaves them at bit 8 and is deleted again, and one more that agrees\nwith the sixteen.\n\nHave the new shortcut replace the one in front of the node as well.\nassoc_array_insert_shortcut() gives it that shortcut's back pointer and\nparent slot, so the caller installs it where that one was, and excises\nthe old shortcut along with the node, which takes a second entry in\nexcised_meta[].  The new shortcut's index key comes from the new key up\nto the new skip level, so it covers what the old one did.\n\nFound by a userspace test doing random insertions and deletions on keys\nthat share long prefixes; a targeted case builds a shortcut, deletes\ndown to the collapse and inserts one more key.",
-                "severity": "HIGH",
                 "status": "open",
                 "events": [
                     {
