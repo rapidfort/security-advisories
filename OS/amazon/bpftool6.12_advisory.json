@@ -6988,6 +6988,20 @@
                     }
                 ]
             },
+            "CVE-2026-143534": {
+                "cve_id": "CVE-2026-143534",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nsctp: do not free a new asoc peeled off while sendmsg slept\n\nWhen sctp_sendmsg() creates a new association and sending on it fails\nwith anything but -ESRCH, it frees the association. The send can\nsleep in sctp_wait_for_sndbuf(), which releases the socket lock, and\nmeanwhile another thread can peel the new association off to a new\nsocket. The wait then returns -EPIPE, and sctp_sendmsg() frees an\nassociation that now belongs to the peeled-off socket, without holding\nthat socket's lock.\n\nIf the peeled-off socket frees the association first, e.g. on close(),\nsctp_sendmsg() frees it a second time. Otherwise a syscall running\nconcurrently on the peeled-off socket can use it after sctp_sendmsg()\nfreed it. Both are reachable by an unprivileged user. The double free\non net with KASAN:\n\n  BUG: KASAN: double-free in sctp_tsnmap_free+0x5c/0x80\n   sctp_association_free+0x1eb/0x750\n   sctp_sendmsg+0x15ff/0x2020\n  Freed by task 836:\n   sctp_association_free+0x1eb/0x750\n   sctp_primitive_ABORT+0x85/0xe0\n   sctp_close+0x22a/0x8d0\n\nCommit dfcb9f4f99f1 (\"sctp: deny peeloff operation on asocs with threads\nsleeping on it\") fixed this double free by denying the peeloff.\nCommit cea0cc80a677 (\"sctp: use the right sk after waking up from\nwait_buf sleep\") replaced that check, and commit a0ff660058b8 (\"sctp:\nreturn error if the asoc has been peeled off in sctp_wait_for_sndbuf\")\nreverted it to return -EPIPE, without restoring the check.\n\nFix this by holding a reference on the new association while sending\non it, and by freeing it on error only if this socket still owns it.\nasoc->base.sk only changes in sctp_sock_migrate(), which runs with this\nsocket locked, so the ownership check is stable. The reference keeps\nthe check safe if the new owner frees the association meanwhile.\nUserspace still gets -EPIPE, and the association stays with the socket\nit was peeled off to.\n\nThis was found by Xint Code, an AI code review agent, and reproduced as\nan unprivileged user on net with KASAN (trace above), without modifying\nthe kernel or using error injection. With this patch the sender gets\n-EPIPE and the association keeps working on the peeled-off socket.\nWithout a peeloff, a failed send that created the association (EAGAIN,\nEINTR) still frees it, and a peer ABORT while the sender sleeps still\nfrees it exactly once. The SCTP selftest sctp_vrf.sh passes. The\nreproducer is available on request.",
+                "severity": "CRITICAL",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "1:6.12.37-61.105.amzn2023",
+                        "fixed": "1:6.12.115-140.213.amzn2023",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
             "CVE-2026-22976": {
                 "cve_id": "CVE-2026-22976",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
@@ -29500,20 +29514,6 @@
                     }
                 ]
             },
-            "CVE-2026-80726": {
-                "cve_id": "CVE-2026-80726",
-                "title": "Rejected reason: This CVE ID has been rejected or withdrawn by it ...",
-                "description": "Rejected reason: This CVE ID has been rejected or withdrawn by its CVE Numbering Authority.",
-                "severity": "HIGH",
-                "status": "fixed",
-                "events": [
-                    {
-                        "introduced": "1:6.12.37-61.105.amzn2023",
-                        "fixed": "1:6.12.110-135.201.amzn2023",
-                        "identifier": "amzn2023"
-                    }
-                ]
-            },
             "CVE-2026-80727": {
                 "cve_id": "CVE-2026-80727",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
@@ -30260,20 +30260,6 @@
                 "cve_id": "CVE-2026-80913",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nselinux: require every boolean value to be defined\n\np_bools.nprim comes from the policy image independently of how many\nbooleans follow it, and cond_index_bool() fills bool_val_to_struct[] at\nvalue - 1, so a count larger than the values present leaves NULL entries.\nEvery user of that array then walks it by index and dereferences each\nentry: cond_evaluate_expr() on the access-vector path,\nsecurity_get_bools() and security_get_bool_value() behind selinuxfs, and\nsecurity_set_bools(). A sparse class value is absorbed by\npolicydb_class_isvalid() and its siblings; booleans have no such\npredicate, and no consumer that could use one.\n\nReject a boolean value that no boolean defines, once, where the array is\nbuilt. Conforming policies define every boolean they declare and are\nunaffected.",
-                "severity": "HIGH",
-                "status": "fixed",
-                "events": [
-                    {
-                        "introduced": "1:6.12.37-61.105.amzn2023",
-                        "fixed": "1:6.12.110-135.201.amzn2023",
-                        "identifier": "amzn2023"
-                    }
-                ]
-            },
-            "CVE-2026-80918": {
-                "cve_id": "CVE-2026-80918",
-                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
-                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nHID: core: fix number/pointer type confusion on long items\n\nWhen fetch_item() is called by hid_scan_report() on an item with\nHID_ITEM_TAG_LONG, it stores a pointer to the item data in\nitem->data.longdata instead of storing a value directly in\nitem->data.{u8/u16/u32}.\n\nWhen item_udata() or item_sdata() encounters such an item, it incorrectly\nassumes that the item is in short format, and therefore returns the lower\npart of a kernel pointer reinterpreted as a number.\n\nWhen a HID device is connected whose descriptor contains a\nHID_GLOBAL_ITEM_TAG_REPORT_SIZE encoded in long format with size=4, this\ncauses the lower half of a kernel pointer to be printed into dmesg as a\nnumber, like this:\n\n    hid (null): invalid report_size 107953555\n\nTo fix it, let item_udata() and item_sdata() verify that the item is in\nshort format.\n\nNote that this bug only affects hid_scan_report(), while the main parsing\npass hid_parse_collections() will always bail out when encountering a long\nitem.\n\nSidenote: There are currently no users of data.longdata; maybe we should\njust remove any parsing of long-format descriptors as a follow-up.",
                 "severity": "HIGH",
                 "status": "fixed",
                 "events": [
@@ -31292,20 +31278,6 @@
                     }
                 ]
             },
-            "CVE-2026-89593": {
-                "cve_id": "CVE-2026-89593",
-                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
-                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nhugetlb: only adjust reservation during unmapping if mapcount is 0\n\nSince df7a6d1f6405, __unmap_hugepage_range can adjust reservations.  In\nthe case of folio mapped in both a parent and a child, if the parent\nunmaps the range first, the reservation adjustment will result in an\nunderflow of the reserved count.  Once the child unmaps the range, the\ncount is restored.  Change __unmap_hugepage_range() to check the mapcount\nbefore adjusting the reservation.",
-                "severity": "HIGH",
-                "status": "fixed",
-                "events": [
-                    {
-                        "introduced": "1:6.12.37-61.105.amzn2023",
-                        "fixed": "1:6.12.110-135.201.amzn2023",
-                        "identifier": "amzn2023"
-                    }
-                ]
-            },
             "CVE-2026-89595": {
                 "cve_id": "CVE-2026-89595",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
@@ -31526,20 +31498,6 @@
                     {
                         "introduced": "1:6.12.37-61.105.amzn2023",
                         "fixed": "1:6.12.114-139.210.amzn2023",
-                        "identifier": "amzn2023"
-                    }
-                ]
-            },
-            "CVE-2026-89643": {
-                "cve_id": "CVE-2026-89643",
-                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
-                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\naudit: avoid dropping live tree ref on fsnotify rule autoremove\n\naudit_del_rule() is used for both netlink deletion templates and internal\nfsnotify autoremove.  The former passes a parsed template which owns a\ntemporary tree reference; the latter passes the installed entry itself.\n\nThe unconditional audit_put_tree() at the end of audit_del_rule() assumes\nthe template case.  For mixed AUDIT_DIR plus AUDIT_EXE rules, an fsnotify\nautoremove event therefore drops the installed rule's live tree reference.\nRepeating this across rules sharing the same tree can free the tree while\nanother rule still references it, and a later autoremove dereferences the\nfreed pathname while comparing rules.\n\nMove the temporary-tree put to audit_rule_change(), the caller that owns\ndeletion templates.  Keep it in the AUDIT_DEL_RULE cleanup so both\nsuccessful deletion and -ENOENT still release the parser-owned tree.\n\n[PM: dropped unnecessary comment for line length reasons]",
-                "severity": "HIGH",
-                "status": "fixed",
-                "events": [
-                    {
-                        "introduced": "1:6.12.37-61.105.amzn2023",
-                        "fixed": "1:6.12.110-135.201.amzn2023",
                         "identifier": "amzn2023"
                     }
                 ]
@@ -42300,6 +42258,20 @@
                 "cve_id": "CVE-2026-99131",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nxfs: fix capability check in xfs\n\nAn user reported a bug where he managed to evade group's quota\nby changing a file's gid to a different group id the same user\nbelonged to, even though quotas were enforced on both gids and the\nfile's size was big enough to exceed the quota's hardlimit.\n\nCommit eba0549bc7d1 replaced a capable() call by a\nhas_capability_noaudit() to prevent unnecessary selinux audit messages.\nTurns out that both calls have slightly different semantics even though\ntheir documentation seems similar. Where in a nutshell:\n\ncapable() - Tests the task's effective credentials\nhas_ns_capability_noaudit() - Tests the task's real credentials\n\nThis most of the time has no practical difference but in some cases like\nchanging attrs (specifically group id in this case) through a NFS client\nthis will allow the quota code to use XFS_QMOPT_FORCE_RES, effectively\nbypassing quota accounting checks.\n\nUsing instead ns_capable_noaudit() should fix this issue and prevent\nselinux audit messages.\n\nThis also fix the remaining calls to has_capability_noaudit()",
+                "severity": "HIGH",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "1:6.12.37-61.105.amzn2023",
+                        "fixed": "1:6.12.115-140.210.amzn2023",
+                        "identifier": "amzn2023"
+                    }
+                ]
+            },
+            "CVE-2026-99132": {
+                "cve_id": "CVE-2026-99132",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nxfs: don't hold buffer locks across sync transaction commit in xfs_sync_sb_buf\n\nxfs_sync_sb_buf() holds sb/rtsb buffer locks across a synchronous\nxfs_trans_commit(), which flushes the CIL push workqueue internally.\nIf shutdown occurs during the CIL push, xfs_buf_item_unpin() needs to\nlock these buffers to fail them, causing a deadlock:\n\n  setlabel:          holds buf lock -> flush_workqueue(xfs-cil)\n  CIL push worker:   xfs_buf_item_unpin -> xfs_buf_lock(same buf)\n\nRemove the xfs_trans_bhold() calls so that commit releases the buffer\nlocks normally.  After the sync commit, re-acquire the buffers via\nmp->m_sb_bp / mp->m_rtsb_bp for the on-disk writeback.",
                 "severity": "HIGH",
                 "status": "fixed",
                 "events": [
