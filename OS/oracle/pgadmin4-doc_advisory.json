@@ -436,6 +436,188 @@
                     }
                 ]
             },
+            "CVE-2026-145782": {
+                "cve_id": "CVE-2026-145782",
+                "title": "In server mode pgAdmin 4 gives each user a private storage direct ...",
+                "description": "In server mode pgAdmin 4 gives each user a private storage directory below the storage root, STORAGE_DIR, and the File Manager, backup and restore, and export features read and write files only inside it. The directory name was built from the user's username with no check that the result stays inside the storage root. A username of \"..\" resolved to the parent of the storage root, which by default is the data directory that holds the pgAdmin configuration database and the session files. A username of \".\" resolved to the storage root itself, which holds every user's storage.\n\nA user whose username is \"..\" or \".\" could therefore read and write files outside their own directory through the File Manager. With the data directory that includes the configuration database, which holds the secret key and every user's stored data, and the session files. Writing there can lead to code execution as the operating system account that runs pgAdmin.\n\nUsernames other than an email address are possible only with the authentication sources that take the username from an external system: LDAP, webserver (REMOTE_USER), OAuth2 with a configured username claim, and OAuth2 (OpenID Connect) without one when the provider returns no email address, where the username comes from the preferred_username or sub claim (from 9.12). Exploitation therefore needs an account in one of those systems whose username is \".\" or \"..\", which the attacker must be able to choose or obtain, and pgAdmin must create accounts for such users automatically, which is the default. Internal accounts and Kerberos are not affected, because their usernames always contain an at sign, and neither is OAuth2 when the username is the email address. Desktop mode is not affected.\n\nThe fix maps the usernames \".\" and \"..\" to harmless directory names, and refuses any per-user directory that is not a direct child of the storage root.\n\nThis issue affects pgAdmin 4: from 4.21 before 9.20. The lower bound is the first release with the LDAP authentication source and was determined by reading the source of each release, not by running it.",
+                "severity": "HIGH",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "9.8-2.fc43",
+                        "identifier": "fc43",
+                        "fixed": "9.18-2.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-145783": {
+                "cve_id": "CVE-2026-145783",
+                "title": "In server mode, when kerberos is listed in AUTHENTICATION_SOURCES ...",
+                "description": "In server mode, when kerberos is listed in AUTHENTICATION_SOURCES, pgAdmin 4 logs a user in with a Kerberos ticket that the client presents in an Authorization header of the Negotiate scheme. The code that checks the header started from a successful result and replaced it only when the scheme was Negotiate. A login request with no password and an Authorization header of any other scheme, such as Basic or Bearer, was therefore treated as a successful Kerberos authentication, although no ticket was presented or verified. pgAdmin then logged in the account named in the email field of the request.\n\nAn unauthenticated attacker who knows the username of an account could log in as that user, with that user's role, servers and the access that goes with them. In releases before 9.19 the account was found by username alone, so any account could be taken over, including the administrator account created when pgAdmin is first set up. From 9.19 only accounts created through Kerberos can be taken over.\n\nExploitation requires a server in server mode with Kerberos authentication enabled and the username of the target account. Desktop mode is not affected.\n\nThe fix accepts only an Authorization header of the Negotiate scheme with a single token, compared without regard to case, and refuses anything else with the Negotiate challenge, as it does for a request with no header. The only successful result is now one built from a principal that GSSAPI verified. The same check stops a Negotiate header without a token from raising an error.\n\nThis issue affects pgAdmin 4: from 4.30 before 9.20. The lower bound was determined by reading the source of each release, not by running it.",
+                "severity": "CRITICAL",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "9.8-2.fc43",
+                        "identifier": "fc43",
+                        "fixed": "9.18-2.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-145784": {
+                "cve_id": "CVE-2026-145784",
+                "title": "pgAdmin 4 9.3 added roles whose permissions can be restricted, in ...",
+                "description": "pgAdmin 4 9.3 added roles whose permissions can be restricted, including a Query Tool permission that lets a role run its own SQL and read the results. In server mode, many routes of the Query Tool and View/Edit Data that run SQL and return the output required only a login, not that permission. A user whose role lacked the Query Tool permission could therefore run SQL as their own database role through pgAdmin and read the results, which the permission was meant to prevent:\n\n- The route that validates a View/Edit Data filter runs the caller's WHERE clause, including a further statement appended to it, and returns the last statement's value. It needs no existing session and has been ungated since 9.3.\n- The routes that act on an existing Query Tool or View/Edit Data session, which start a query, poll for and download results, fetch rows, offer autocomplete, save changed rows and run the natural language query chat, did not check the permission. A session opened while the role held the permission kept working after it was removed. Before 9.17 the route that creates a View/Edit Data session was ungated too.\n\nThe fix for the earlier permission issue, in 9.17, gated only the route that creates a View/Edit Data session, not these; the route that creates a Query Tool session has been gated since 9.3.\n\nExploitation requires a pgAdmin account in server mode and database credentials of the user's own. The SQL runs as the user's own database role, so no database privilege is bypassed, only the pgAdmin permission.\n\nThe fix requires the Query Tool permission on the filter validation route and on the routes that run SQL on an existing session. The natural language query chat and the AI analysis of an EXPLAIN plan also require the AI permission, and ids that object browser routes put into SQL are validated or quoted.\n\nThis issue affects pgAdmin 4: from 9.3 before 9.20. The lower bound was determined by reading the source of each release, not by running it.",
+                "severity": "MEDIUM",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "9.8-2.fc43",
+                        "identifier": "fc43",
+                        "fixed": "9.18-2.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-145785": {
+                "cve_id": "CVE-2026-145785",
+                "title": "In server mode pgAdmin 4 can require a second authentication fact ...",
+                "description": "In server mode pgAdmin 4 can require a second authentication factor after the password. The decorator that checks the second factor on HTTP routes was missing from several groups of routes and from the Socket.IO handlers, which checked only that the user had logged in or, for the master password routes and the ERD and Schema Diff connections, not even that. A person who knew a user's password but had not passed the second factor could therefore use these parts of pgAdmin with that user's account:\n\n- The object browser: every route of every object type, about a thousand. The attacker could connect to a server using its saved password, list, create, change and drop database objects, and clear saved passwords.\n- User management, which was protected by the Administrator role check only. With an administrator's password the attacker could create users or change roles and permissions, including a new administrator without a second factor.\n- The master password routes, and the PGD replication dashboard routes from 8.7.\n- The Socket.IO handlers of the PSQL tool, the ERD tool from 6.15, and the Schema Diff tool from 6.16.\n\nAn earlier fix, CVE-2024-4215, added the second-factor check to some HTTP routes but not to these.\n\nExploitation requires the user's password and a server in server mode with multi-factor authentication enabled. The database access needs a saved password on the server. Desktop mode is not affected.\n\nThe fix applies the second-factor check to the object browser base class, so every object type is covered, to the user management, master password and PGD replication routes, and to the Socket.IO handlers. A test walks every route of the application and fails when a route lacks the check and is not on an explained allow-list.\n\nThis issue affects pgAdmin 4: from 6.3 before 9.20. The components started to be affected at 6.3 for the object browser, user management, master password and PSQL, at 6.15 for ERD, at 6.16 for Schema Diff and at 8.7 for the PGD dashboard. The lower bound was determined by reading the source of each release, not by running it.",
+                "severity": "HIGH",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "9.8-2.fc43",
+                        "identifier": "fc43",
+                        "fixed": "9.18-2.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-145786": {
+                "cve_id": "CVE-2026-145786",
+                "title": "In server mode each pgAdmin 4 user has a private storage director ...",
+                "description": "In server mode each pgAdmin 4 user has a private storage directory, named after the user's full username. Releases before 4.4 named it after the part of the username before the at sign, so when the current directory does not exist and a directory with the old-style name does, pgAdmin renames the old one to the current one the first time the user reaches any feature that uses their storage directory, such as the File Manager, backup, restore, import and export, or the Query Tool. The rename did not check whose directory it was moving.\n\nThe old-style name of a user called jdoe@example.com is jdoe. That is also the current directory name of a different user whose username is simply jdoe, which LDAP, OAuth2 and webserver authentication can create. The first time the user with the at sign reached any of those features without a directory of their own, the whole directory of jdoe was moved into theirs, including any password file, SSL key and service file stored there, and the owner lost access to it. Two internal users such as jdoe@a.example and jdoe@b.example also competed for a legacy directory of that name. The attacker's account therefore needs a username whose part before the at sign equals the victim's username.\n\nFrom 7.0, creating any user also creates the current-style directory of every user, which blocks the rename in the usual case. In 7.0 and later the attack needs the attacker's own directory to be missing, for example for accounts that existed before an upgrade from an earlier release and before any new user was added, or after the storage directory was restored or relocated without empty directories. Desktop mode is not affected.\n\nThe fix refuses the rename when another user's username maps to the old-style name, as their current directory or as their own old-style name, or when the users cannot be queried, and logs a warning so that an administrator can move the directory by hand. Names are compared case-insensitively and by Unicode equivalence, the old-style directory must be listed under that exact name, a directory left by an account deleted on 9.20 or later is no longer migrated, and the rename is skipped for shared storage.\n\nThis issue affects pgAdmin 4: from 4.4 before 9.20. The lower bound is the release that added the rename and was determined by reading the source of each release, not by running it. Before 4.21 only internal accounts that share the part before the at sign are exposed.",
+                "severity": "MEDIUM",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "9.8-2.fc43",
+                        "identifier": "fc43",
+                        "fixed": "9.18-2.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-145787": {
+                "cve_id": "CVE-2026-145787",
+                "title": "In server mode pgAdmin 4 lets a user point the Anthropic or OpenA ...",
+                "description": "In server mode pgAdmin 4 lets a user point the Anthropic or OpenAI API key file preference, or the api_key_file parameter of the model list refresh requests, at a file, and reads the API key from it. The check accepted a file inside the user's own storage directory and also inside an old-style directory named after the part of the username before the at sign. That old-style name is the storage directory of any user whose username is the bare name, which LDAP, OAuth2 and webserver authentication can create, and it is shared by every username with the same part before the at sign.\n\nA user called jdoe@example.com could therefore point the setting at the storage directory of the user jdoe, and have pgAdmin read the API key that user keeps there and use it for the requests of jdoe@example.com, billed to the key's owner. The key is not returned to the caller. Where an administrator has emptied the list of allowed API URLs, ALLOWED_LLM_API_URLS, the caller can also choose the API URL and so have the key sent to a server of their own.\n\nExploitation requires the LLM feature to be enabled and an account whose username is the part before the at sign of the attacker's username, which the attacker does not normally choose. Desktop mode is not affected.\n\nThe fix accepts only the directory that pgAdmin resolves for the user's private storage. The fix is complete only together with the fix for the separate issue in which one user's old-style storage directory could be moved into another user's account, which is addressed in the same release, because that move could otherwise be used to make the check accept the other user's key under the attacker's own directory.\n\nThis issue affects pgAdmin 4: from 9.15 before 9.20. The lower bound is the release that added the old-style directory to the check and was determined by reading the source of each release, not by running it.",
+                "severity": "LOW",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "9.18-1.fc43",
+                        "identifier": "fc43",
+                        "fixed": "9.18-2.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-145788": {
+                "cve_id": "CVE-2026-145788",
+                "title": "When pgAdmin 4 runs in server mode with multi-factor authenticati ...",
+                "description": "When pgAdmin 4 runs in server mode with multi-factor authentication enabled, the pages /mfa/validate and /mfa/register redirect to a URL given in a next parameter. This issue is an incomplete fix of CVE-2026-12049, the earlier open redirect in the same pages. The check added for that issue resolved the target with the urljoin function and compared the resulting host with the host of the request. The urljoin function reads some targets, for example a scheme followed by extra or missing slashes and a host name, as a path on the current host, whereas browsers ignore the extra slashes and go to the other host. The check therefore accepted them.\n\nA user who followed a crafted link to the page was redirected to a site of the attacker's choosing after the second-factor step. The link starts at the pgAdmin host that the user trusts. The registration page also placed the unchecked value into a hidden form field and redirected to it when the user clicked Continue. This can be used for phishing. No pgAdmin privilege is gained.\n\nExploitation requires the user to follow the link. Desktop mode is not affected.\n\nThe fix accepts only a relative path as the next value, because pgAdmin itself only ever generates one. The target must start with a single slash, must not contain a backslash, a space or an ASCII control character, and must have neither a scheme nor a network location when parsed. Anything else falls back to the browser index page, and the registration page discards an unsafe value before it renders it.\n\nThis issue affects pgAdmin 4: from 9.16 before 9.20. The lower bound is the first release with the check that this issue bypasses and was determined by reading the source of each release, not by running it.",
+                "severity": "MEDIUM",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "9.18-1.fc43",
+                        "identifier": "fc43",
+                        "fixed": "9.18-2.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-145789": {
+                "cve_id": "CVE-2026-145789",
+                "title": "In server mode, the Query Tool sends the text being edited to an  ...",
+                "description": "In server mode, the Query Tool sends the text being edited to an autocomplete endpoint on the pgAdmin server. To find the body of a function being defined, the autocomplete code searched the text with a regular expression whose lazy match is rescanned to the end of the text for every dollar-quote tag that has no closing tag, so its running time grows with the number of tags times the length of the text. A logged-in user with a Query Tool open could send text with many unterminated dollar-quote tags and keep the server busy for seconds per request, for example about six seconds for 1,000 tags followed by 400 KB of text, measured on releases from 8.9. In a deployment with one worker process the matching holds the Python global interpreter lock, so this also stalled the requests of every other user of that process.\n\nThe same code descended without limit into nested function definitions, so deeply nested text could crash the request with a recursion error.\n\nThe fix replaces the regular expression with a linear scan, limits nested function bodies to three levels, adds the AUTOCOMPLETE_MAX_QUERY_LENGTH setting (15000 characters by default) so that longer text gets no suggestions, requires sqlparse 0.6.0 or later on Python 3.10 and later, and requires the Query Tool permission on the autocomplete route. In desktop mode the only effect is on the user's own session, and it is not treated as a security issue there.\n\nThis issue affects pgAdmin 4: from 3.3 before 9.20. The lower bound is the release that introduced the function body search and was determined by reading the source, and by timing it on extracted sources of selected releases, not by running those releases.",
+                "severity": "HIGH",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "9.8-2.fc43",
+                        "identifier": "fc43",
+                        "fixed": "9.18-2.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-145791": {
+                "cve_id": "CVE-2026-145791",
+                "title": "In server mode, pgAdmin restores a plain-format backup file by ru ...",
+                "description": "In server mode, pgAdmin restores a plain-format backup file by running psql on it. Since pgAdmin 4 version 9.11 it starts psql with the \\restrict command, so that the file cannot use psql's meta-commands to run shell commands. psql releases before PostgreSQL 14.24, 15.19, 16.15, 17.11 and 18.6, and every PostgreSQL 13 release including the last one, 13.23, still expand backquotes in the argument of the \\unrestrict command (PostgreSQL CVE-2026-18408). A crafted line in the file therefore ran a shell command before psql rejected the key. Development and pre-release builds of psql 19 are also affected.\n\nA user who may restore to a server in server mode could use this to run commands as the operating system account that runs pgAdmin. Which pgAdmin installations are affected depends on the psql binary that is used, not only on the pgAdmin version. The container images of the affected pgAdmin versions include PostgreSQL 13 client utilities, which will never be fixed, so a restore to a PostgreSQL 13 server used them. Installations that use a package of psql from a fixed release are not affected. Desktop mode is not affected, because the user runs their own file with their own account.\n\nThe fix checks the version of psql before a plain-format restore in server mode and refuses to restore with one that lacks the fix, naming the versions to configure. A psql that reports no minor version, such as a development or release-candidate build, is refused. The PostgreSQL 13 utilities are removed from the container image, and PostgreSQL 13 servers use the default utilities of the newest version.\n\nThe lower bound is the release in which pgAdmin began to rely on the \\restrict command, determined by reading the source of each release, not by running it. Earlier versions used a different check for meta-commands, which this issue does not reach.\n\nThis issue affects pgAdmin 4: from 9.11 before 9.20, when restoring with a psql release listed above.",
+                "severity": "HIGH",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "9.18-1.fc43",
+                        "identifier": "fc43",
+                        "fixed": "9.18-2.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-145792": {
+                "cve_id": "CVE-2026-145792",
+                "title": "In server mode, pgAdmin 4 can require a second authentication fac ...",
+                "description": "In server mode, pgAdmin 4 can require a second authentication factor after the password. The page that checks the code, /mfa/validate, did not limit how many wrong codes a user could submit. A person who knew a user's password but not the second factor could therefore guess the code repeatedly until it was accepted, and then use the user's pgAdmin account, with its saved servers and the access that goes with them.\n\nFor the authenticator application method the code has six digits and the server accepts the codes of the neighbouring time steps, so about three codes in a million are valid at any moment and a guess succeeds on average after several hundred thousand attempts. The method is available by default, for users who register it. For the email method, before 9.19 a wrong entry discarded the emailed code, so each emailed code allowed one guess, but a new code could be requested without limit. From 9.19 each emailed code allowed a few guesses, and new codes could still be requested without limit.\n\nExploitation requires the user's password. It is an online guessing attack and takes many requests.\n\nThe fix counts failed attempts per user, not per session, before the code is checked, so signing in again does not reset the count. After the configured number of failures the user must wait before another attempt is accepted, and a lockout signs the user out. The count is kept in memory by each pgAdmin process, so it is lost when pgAdmin restarts and, with several processes, each keeps its own count. A person who knows a user's password can also use up that user's attempts and so stop them signing in for the lockout period. The limit is only effective together with the fix for the separate issue in the registration page of the same flow, which is addressed in the same release, because that page could otherwise be used to remove the second factor with the password alone. Desktop mode is not affected.\n\nThis issue affects pgAdmin 4: from 6.3 before 9.20. The lower bound is the first release with multi-factor authentication and was determined by reading the source of each release, not by running it.",
+                "severity": "HIGH",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "9.8-2.fc43",
+                        "identifier": "fc43",
+                        "fixed": "9.18-2.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-145793": {
+                "cve_id": "CVE-2026-145793",
+                "title": "In server mode, pgAdmin 4 can require a second authentication fac ...",
+                "description": "In server mode, pgAdmin 4 can require a second authentication factor after the password. The page that registers and removes second-factor methods, /mfa/register, only required the second factor for GET requests. The POST requests that change the registered methods were never checked. A person who knew a user's password but not the second factor could therefore remove the user's registered methods, or register one of their own: an authenticator secret generated for them, or an email address they chose. Removing the last method also let the session through every page that requires multi-factor authentication, because a user with no registered method is treated as having passed it.\n\nA second path reached the same result without removing anything. The registration step that mails a code stored the code where the validation page, /mfa/validate, accepts it. A session that had passed only the password could mail a code to an address it chose and enter it on the validation page to pass the second factor, and the victim saw no change to their registered methods.\n\nExploitation requires the user's password. The attacker then acts as that user, and can leave a method of their own registered as a backdoor.\n\nThe fix applies the second-factor check to every request to the registration page before it is handled: a session that has not passed the second factor, for a user who has at least one method registered, is sent to the validation page. A user with no registered method can still register one first, which MFA_FORCE_REGISTRATION relies on. Codes sent during registration are kept in a store that the validation page never reads. The fix is effective against password guessing of the second factor only together with the fix that limits failed code attempts, which is shipped in the same release. Desktop mode is not affected.\n\nThis issue affects pgAdmin 4: from 6.3 before 9.20. The lower bound is the first release with multi-factor authentication and was determined by reading the source of each release, not by running it.",
+                "severity": "HIGH",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "9.8-2.fc43",
+                        "identifier": "fc43",
+                        "fixed": "9.18-2.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-145794": {
+                "cve_id": "CVE-2026-145794",
+                "title": "In server mode pgAdmin 4 lets an administrator share a server wit ...",
+                "description": "In server mode pgAdmin 4 lets an administrator share a server with other users. A user who does not own a shared server has their own record of it, but pgAdmin copied or showed secrets from the owner's server definition to that user. Any authenticated user of a shared server could read the owner's secrets:\n\n- The SSL key password (the sslpassword connection parameter) and any password connection parameter were copied into the user's own shared server record and shown in its properties and in the connection string, which also showed them in full. From 6.20.\n- The OAuth client secret of the server was copied and shown the same way. From 9.7.\n- The Query Tool's new connection dialog listed the owner's connection parameters in full, including these secrets. From 9.0.\n- A connection manager built before the user had a shared server record, for example by the connection status check, was built from the owner's definition and kept it, so the properties went on showing the owner's values.\n- An ad hoc connection made from a shared server also copied the owner's SSH tunnel identity and password exec command.\n\nThe exposed values do not by themselves give access to the owner's database. A password connection parameter, which can only be set through the API or an import, is the exception: with the owner's role used as the shared username, it allows connecting as the owner.\n\nExploitation requires an authenticated pgAdmin account that has access to a shared server whose owner stored one of these values. Desktop mode is not affected.\n\nThe fix never copies or shows these secrets to a non-owner, and an ad hoc connection no longer copies the owner's SSH tunnel identity or password exec command. The OAuth client secret, the password and sslpassword parameters are treated like the owner's other credentials, a user's own record is used until it exists so that all views see the user's own data, the connection string masks these parameters, and a migration removes the copies already made while keeping values a user set for themselves.\n\nThis issue affects pgAdmin 4: from 6.20 before 9.20, with the OAuth client secret from 9.7 and the new connection dialog from 9.0. The bounds were determined by reading the source of each release, not by running it.",
+                "severity": "MEDIUM",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "9.8-2.fc43",
+                        "identifier": "fc43",
+                        "fixed": "9.18-2.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-145795": {
+                "cve_id": "CVE-2026-145795",
+                "title": "The Import/Export Data tool of pgAdmin 4 built a psql \\copy comma ...",
+                "description": "The Import/Export Data tool of pgAdmin 4 built a psql \\copy command from a query or object names and passed it to psql, which splits the command into tokens itself, stepping through each quoted token by the length of a character in the current client encoding. The server decides that encoding and can change it at any time: a role or database default, PGOPTIONS, a login event trigger, or a malicious server can switch it to a multibyte encoding such as EUC_JP, SJIS, GBK or BIG5. The trailing byte of a UTF-8 character in the text then swallows the closing quote, psql splits the command differently from pgAdmin's own validation, and a crafted query export reaches a live TO PROGRAM clause, which psql runs on the pgAdmin host before the server sees the statement. This is a different flaw from the earlier backslash and parenthesis issue CVE-2026-17566 and its incomplete fix CVE-2026-116241: the checks added for those issues are bypassed by the encoding mismatch.\n\nIn server mode the command runs as the operating system account that runs pgAdmin. In desktop mode the query is the user's own text, so only object names can come from a hostile server, and the command would run on the user's own workstation. Exploitation requires that a user runs an Import/Export of a query, or of an object whose name an attacker chose, against a server whose client encoding an attacker can set.\n\nThe fix, on Linux and macOS, sends a plain COPY ... TO STDOUT or COPY ... FROM STDIN as a command that psql passes to the server without parsing it, so no user or server text is tokenised by psql. On Windows, psql opens its streams in text mode, which would corrupt the data, so \\copy is kept there and a query or name containing non-ASCII text is refused, because no multibyte encoding starts a character with an ASCII byte.\n\nThis issue affects pgAdmin 4: at least from 9.4 before 9.20. The query export that reaches TO PROGRAM is present in 9.4 and was never closed in any later release. The export of table or column names uses the same \\copy template in much earlier releases, back to 1.0, but whether a crafted name reaches code execution there has not been tested, so no earlier version is claimed. The bounds were determined by reading the source of each release, not by running it.",
+                "severity": "HIGH",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "9.8-2.fc43",
+                        "identifier": "fc43",
+                        "fixed": "9.18-2.fc43"
+                    }
+                ]
+            },
             "CVE-2026-1707": {
                 "cve_id": "CVE-2026-1707",
                 "title": "pgAdmin versions 9.11 are affected by a Restore restriction bypas ...",
@@ -1317,6 +1499,188 @@
                         "introduced": "9.8-2.fc43",
                         "identifier": "fc43",
                         "fixed": "9.16-1.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-145782": {
+                "cve_id": "CVE-2026-145782",
+                "title": "In server mode pgAdmin 4 gives each user a private storage direct ...",
+                "description": "In server mode pgAdmin 4 gives each user a private storage directory below the storage root, STORAGE_DIR, and the File Manager, backup and restore, and export features read and write files only inside it. The directory name was built from the user's username with no check that the result stays inside the storage root. A username of \"..\" resolved to the parent of the storage root, which by default is the data directory that holds the pgAdmin configuration database and the session files. A username of \".\" resolved to the storage root itself, which holds every user's storage.\n\nA user whose username is \"..\" or \".\" could therefore read and write files outside their own directory through the File Manager. With the data directory that includes the configuration database, which holds the secret key and every user's stored data, and the session files. Writing there can lead to code execution as the operating system account that runs pgAdmin.\n\nUsernames other than an email address are possible only with the authentication sources that take the username from an external system: LDAP, webserver (REMOTE_USER), OAuth2 with a configured username claim, and OAuth2 (OpenID Connect) without one when the provider returns no email address, where the username comes from the preferred_username or sub claim (from 9.12). Exploitation therefore needs an account in one of those systems whose username is \".\" or \"..\", which the attacker must be able to choose or obtain, and pgAdmin must create accounts for such users automatically, which is the default. Internal accounts and Kerberos are not affected, because their usernames always contain an at sign, and neither is OAuth2 when the username is the email address. Desktop mode is not affected.\n\nThe fix maps the usernames \".\" and \"..\" to harmless directory names, and refuses any per-user directory that is not a direct child of the storage root.\n\nThis issue affects pgAdmin 4: from 4.21 before 9.20. The lower bound is the first release with the LDAP authentication source and was determined by reading the source of each release, not by running it.",
+                "severity": "HIGH",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "9.8-2.fc43",
+                        "identifier": "fc43",
+                        "fixed": "9.18-2.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-145783": {
+                "cve_id": "CVE-2026-145783",
+                "title": "In server mode, when kerberos is listed in AUTHENTICATION_SOURCES ...",
+                "description": "In server mode, when kerberos is listed in AUTHENTICATION_SOURCES, pgAdmin 4 logs a user in with a Kerberos ticket that the client presents in an Authorization header of the Negotiate scheme. The code that checks the header started from a successful result and replaced it only when the scheme was Negotiate. A login request with no password and an Authorization header of any other scheme, such as Basic or Bearer, was therefore treated as a successful Kerberos authentication, although no ticket was presented or verified. pgAdmin then logged in the account named in the email field of the request.\n\nAn unauthenticated attacker who knows the username of an account could log in as that user, with that user's role, servers and the access that goes with them. In releases before 9.19 the account was found by username alone, so any account could be taken over, including the administrator account created when pgAdmin is first set up. From 9.19 only accounts created through Kerberos can be taken over.\n\nExploitation requires a server in server mode with Kerberos authentication enabled and the username of the target account. Desktop mode is not affected.\n\nThe fix accepts only an Authorization header of the Negotiate scheme with a single token, compared without regard to case, and refuses anything else with the Negotiate challenge, as it does for a request with no header. The only successful result is now one built from a principal that GSSAPI verified. The same check stops a Negotiate header without a token from raising an error.\n\nThis issue affects pgAdmin 4: from 4.30 before 9.20. The lower bound was determined by reading the source of each release, not by running it.",
+                "severity": "CRITICAL",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "9.8-2.fc43",
+                        "identifier": "fc43",
+                        "fixed": "9.18-2.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-145784": {
+                "cve_id": "CVE-2026-145784",
+                "title": "pgAdmin 4 9.3 added roles whose permissions can be restricted, in ...",
+                "description": "pgAdmin 4 9.3 added roles whose permissions can be restricted, including a Query Tool permission that lets a role run its own SQL and read the results. In server mode, many routes of the Query Tool and View/Edit Data that run SQL and return the output required only a login, not that permission. A user whose role lacked the Query Tool permission could therefore run SQL as their own database role through pgAdmin and read the results, which the permission was meant to prevent:\n\n- The route that validates a View/Edit Data filter runs the caller's WHERE clause, including a further statement appended to it, and returns the last statement's value. It needs no existing session and has been ungated since 9.3.\n- The routes that act on an existing Query Tool or View/Edit Data session, which start a query, poll for and download results, fetch rows, offer autocomplete, save changed rows and run the natural language query chat, did not check the permission. A session opened while the role held the permission kept working after it was removed. Before 9.17 the route that creates a View/Edit Data session was ungated too.\n\nThe fix for the earlier permission issue, in 9.17, gated only the route that creates a View/Edit Data session, not these; the route that creates a Query Tool session has been gated since 9.3.\n\nExploitation requires a pgAdmin account in server mode and database credentials of the user's own. The SQL runs as the user's own database role, so no database privilege is bypassed, only the pgAdmin permission.\n\nThe fix requires the Query Tool permission on the filter validation route and on the routes that run SQL on an existing session. The natural language query chat and the AI analysis of an EXPLAIN plan also require the AI permission, and ids that object browser routes put into SQL are validated or quoted.\n\nThis issue affects pgAdmin 4: from 9.3 before 9.20. The lower bound was determined by reading the source of each release, not by running it.",
+                "severity": "MEDIUM",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "9.8-2.fc43",
+                        "identifier": "fc43",
+                        "fixed": "9.18-2.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-145785": {
+                "cve_id": "CVE-2026-145785",
+                "title": "In server mode pgAdmin 4 can require a second authentication fact ...",
+                "description": "In server mode pgAdmin 4 can require a second authentication factor after the password. The decorator that checks the second factor on HTTP routes was missing from several groups of routes and from the Socket.IO handlers, which checked only that the user had logged in or, for the master password routes and the ERD and Schema Diff connections, not even that. A person who knew a user's password but had not passed the second factor could therefore use these parts of pgAdmin with that user's account:\n\n- The object browser: every route of every object type, about a thousand. The attacker could connect to a server using its saved password, list, create, change and drop database objects, and clear saved passwords.\n- User management, which was protected by the Administrator role check only. With an administrator's password the attacker could create users or change roles and permissions, including a new administrator without a second factor.\n- The master password routes, and the PGD replication dashboard routes from 8.7.\n- The Socket.IO handlers of the PSQL tool, the ERD tool from 6.15, and the Schema Diff tool from 6.16.\n\nAn earlier fix, CVE-2024-4215, added the second-factor check to some HTTP routes but not to these.\n\nExploitation requires the user's password and a server in server mode with multi-factor authentication enabled. The database access needs a saved password on the server. Desktop mode is not affected.\n\nThe fix applies the second-factor check to the object browser base class, so every object type is covered, to the user management, master password and PGD replication routes, and to the Socket.IO handlers. A test walks every route of the application and fails when a route lacks the check and is not on an explained allow-list.\n\nThis issue affects pgAdmin 4: from 6.3 before 9.20. The components started to be affected at 6.3 for the object browser, user management, master password and PSQL, at 6.15 for ERD, at 6.16 for Schema Diff and at 8.7 for the PGD dashboard. The lower bound was determined by reading the source of each release, not by running it.",
+                "severity": "HIGH",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "9.8-2.fc43",
+                        "identifier": "fc43",
+                        "fixed": "9.18-2.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-145786": {
+                "cve_id": "CVE-2026-145786",
+                "title": "In server mode each pgAdmin 4 user has a private storage director ...",
+                "description": "In server mode each pgAdmin 4 user has a private storage directory, named after the user's full username. Releases before 4.4 named it after the part of the username before the at sign, so when the current directory does not exist and a directory with the old-style name does, pgAdmin renames the old one to the current one the first time the user reaches any feature that uses their storage directory, such as the File Manager, backup, restore, import and export, or the Query Tool. The rename did not check whose directory it was moving.\n\nThe old-style name of a user called jdoe@example.com is jdoe. That is also the current directory name of a different user whose username is simply jdoe, which LDAP, OAuth2 and webserver authentication can create. The first time the user with the at sign reached any of those features without a directory of their own, the whole directory of jdoe was moved into theirs, including any password file, SSL key and service file stored there, and the owner lost access to it. Two internal users such as jdoe@a.example and jdoe@b.example also competed for a legacy directory of that name. The attacker's account therefore needs a username whose part before the at sign equals the victim's username.\n\nFrom 7.0, creating any user also creates the current-style directory of every user, which blocks the rename in the usual case. In 7.0 and later the attack needs the attacker's own directory to be missing, for example for accounts that existed before an upgrade from an earlier release and before any new user was added, or after the storage directory was restored or relocated without empty directories. Desktop mode is not affected.\n\nThe fix refuses the rename when another user's username maps to the old-style name, as their current directory or as their own old-style name, or when the users cannot be queried, and logs a warning so that an administrator can move the directory by hand. Names are compared case-insensitively and by Unicode equivalence, the old-style directory must be listed under that exact name, a directory left by an account deleted on 9.20 or later is no longer migrated, and the rename is skipped for shared storage.\n\nThis issue affects pgAdmin 4: from 4.4 before 9.20. The lower bound is the release that added the rename and was determined by reading the source of each release, not by running it. Before 4.21 only internal accounts that share the part before the at sign are exposed.",
+                "severity": "MEDIUM",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "9.8-2.fc43",
+                        "identifier": "fc43",
+                        "fixed": "9.18-2.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-145787": {
+                "cve_id": "CVE-2026-145787",
+                "title": "In server mode pgAdmin 4 lets a user point the Anthropic or OpenA ...",
+                "description": "In server mode pgAdmin 4 lets a user point the Anthropic or OpenAI API key file preference, or the api_key_file parameter of the model list refresh requests, at a file, and reads the API key from it. The check accepted a file inside the user's own storage directory and also inside an old-style directory named after the part of the username before the at sign. That old-style name is the storage directory of any user whose username is the bare name, which LDAP, OAuth2 and webserver authentication can create, and it is shared by every username with the same part before the at sign.\n\nA user called jdoe@example.com could therefore point the setting at the storage directory of the user jdoe, and have pgAdmin read the API key that user keeps there and use it for the requests of jdoe@example.com, billed to the key's owner. The key is not returned to the caller. Where an administrator has emptied the list of allowed API URLs, ALLOWED_LLM_API_URLS, the caller can also choose the API URL and so have the key sent to a server of their own.\n\nExploitation requires the LLM feature to be enabled and an account whose username is the part before the at sign of the attacker's username, which the attacker does not normally choose. Desktop mode is not affected.\n\nThe fix accepts only the directory that pgAdmin resolves for the user's private storage. The fix is complete only together with the fix for the separate issue in which one user's old-style storage directory could be moved into another user's account, which is addressed in the same release, because that move could otherwise be used to make the check accept the other user's key under the attacker's own directory.\n\nThis issue affects pgAdmin 4: from 9.15 before 9.20. The lower bound is the release that added the old-style directory to the check and was determined by reading the source of each release, not by running it.",
+                "severity": "LOW",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "9.18-1.fc43",
+                        "identifier": "fc43",
+                        "fixed": "9.18-2.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-145788": {
+                "cve_id": "CVE-2026-145788",
+                "title": "When pgAdmin 4 runs in server mode with multi-factor authenticati ...",
+                "description": "When pgAdmin 4 runs in server mode with multi-factor authentication enabled, the pages /mfa/validate and /mfa/register redirect to a URL given in a next parameter. This issue is an incomplete fix of CVE-2026-12049, the earlier open redirect in the same pages. The check added for that issue resolved the target with the urljoin function and compared the resulting host with the host of the request. The urljoin function reads some targets, for example a scheme followed by extra or missing slashes and a host name, as a path on the current host, whereas browsers ignore the extra slashes and go to the other host. The check therefore accepted them.\n\nA user who followed a crafted link to the page was redirected to a site of the attacker's choosing after the second-factor step. The link starts at the pgAdmin host that the user trusts. The registration page also placed the unchecked value into a hidden form field and redirected to it when the user clicked Continue. This can be used for phishing. No pgAdmin privilege is gained.\n\nExploitation requires the user to follow the link. Desktop mode is not affected.\n\nThe fix accepts only a relative path as the next value, because pgAdmin itself only ever generates one. The target must start with a single slash, must not contain a backslash, a space or an ASCII control character, and must have neither a scheme nor a network location when parsed. Anything else falls back to the browser index page, and the registration page discards an unsafe value before it renders it.\n\nThis issue affects pgAdmin 4: from 9.16 before 9.20. The lower bound is the first release with the check that this issue bypasses and was determined by reading the source of each release, not by running it.",
+                "severity": "MEDIUM",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "9.18-1.fc43",
+                        "identifier": "fc43",
+                        "fixed": "9.18-2.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-145789": {
+                "cve_id": "CVE-2026-145789",
+                "title": "In server mode, the Query Tool sends the text being edited to an  ...",
+                "description": "In server mode, the Query Tool sends the text being edited to an autocomplete endpoint on the pgAdmin server. To find the body of a function being defined, the autocomplete code searched the text with a regular expression whose lazy match is rescanned to the end of the text for every dollar-quote tag that has no closing tag, so its running time grows with the number of tags times the length of the text. A logged-in user with a Query Tool open could send text with many unterminated dollar-quote tags and keep the server busy for seconds per request, for example about six seconds for 1,000 tags followed by 400 KB of text, measured on releases from 8.9. In a deployment with one worker process the matching holds the Python global interpreter lock, so this also stalled the requests of every other user of that process.\n\nThe same code descended without limit into nested function definitions, so deeply nested text could crash the request with a recursion error.\n\nThe fix replaces the regular expression with a linear scan, limits nested function bodies to three levels, adds the AUTOCOMPLETE_MAX_QUERY_LENGTH setting (15000 characters by default) so that longer text gets no suggestions, requires sqlparse 0.6.0 or later on Python 3.10 and later, and requires the Query Tool permission on the autocomplete route. In desktop mode the only effect is on the user's own session, and it is not treated as a security issue there.\n\nThis issue affects pgAdmin 4: from 3.3 before 9.20. The lower bound is the release that introduced the function body search and was determined by reading the source, and by timing it on extracted sources of selected releases, not by running those releases.",
+                "severity": "HIGH",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "9.8-2.fc43",
+                        "identifier": "fc43",
+                        "fixed": "9.18-2.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-145791": {
+                "cve_id": "CVE-2026-145791",
+                "title": "In server mode, pgAdmin restores a plain-format backup file by ru ...",
+                "description": "In server mode, pgAdmin restores a plain-format backup file by running psql on it. Since pgAdmin 4 version 9.11 it starts psql with the \\restrict command, so that the file cannot use psql's meta-commands to run shell commands. psql releases before PostgreSQL 14.24, 15.19, 16.15, 17.11 and 18.6, and every PostgreSQL 13 release including the last one, 13.23, still expand backquotes in the argument of the \\unrestrict command (PostgreSQL CVE-2026-18408). A crafted line in the file therefore ran a shell command before psql rejected the key. Development and pre-release builds of psql 19 are also affected.\n\nA user who may restore to a server in server mode could use this to run commands as the operating system account that runs pgAdmin. Which pgAdmin installations are affected depends on the psql binary that is used, not only on the pgAdmin version. The container images of the affected pgAdmin versions include PostgreSQL 13 client utilities, which will never be fixed, so a restore to a PostgreSQL 13 server used them. Installations that use a package of psql from a fixed release are not affected. Desktop mode is not affected, because the user runs their own file with their own account.\n\nThe fix checks the version of psql before a plain-format restore in server mode and refuses to restore with one that lacks the fix, naming the versions to configure. A psql that reports no minor version, such as a development or release-candidate build, is refused. The PostgreSQL 13 utilities are removed from the container image, and PostgreSQL 13 servers use the default utilities of the newest version.\n\nThe lower bound is the release in which pgAdmin began to rely on the \\restrict command, determined by reading the source of each release, not by running it. Earlier versions used a different check for meta-commands, which this issue does not reach.\n\nThis issue affects pgAdmin 4: from 9.11 before 9.20, when restoring with a psql release listed above.",
+                "severity": "HIGH",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "9.18-1.fc43",
+                        "identifier": "fc43",
+                        "fixed": "9.18-2.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-145792": {
+                "cve_id": "CVE-2026-145792",
+                "title": "In server mode, pgAdmin 4 can require a second authentication fac ...",
+                "description": "In server mode, pgAdmin 4 can require a second authentication factor after the password. The page that checks the code, /mfa/validate, did not limit how many wrong codes a user could submit. A person who knew a user's password but not the second factor could therefore guess the code repeatedly until it was accepted, and then use the user's pgAdmin account, with its saved servers and the access that goes with them.\n\nFor the authenticator application method the code has six digits and the server accepts the codes of the neighbouring time steps, so about three codes in a million are valid at any moment and a guess succeeds on average after several hundred thousand attempts. The method is available by default, for users who register it. For the email method, before 9.19 a wrong entry discarded the emailed code, so each emailed code allowed one guess, but a new code could be requested without limit. From 9.19 each emailed code allowed a few guesses, and new codes could still be requested without limit.\n\nExploitation requires the user's password. It is an online guessing attack and takes many requests.\n\nThe fix counts failed attempts per user, not per session, before the code is checked, so signing in again does not reset the count. After the configured number of failures the user must wait before another attempt is accepted, and a lockout signs the user out. The count is kept in memory by each pgAdmin process, so it is lost when pgAdmin restarts and, with several processes, each keeps its own count. A person who knows a user's password can also use up that user's attempts and so stop them signing in for the lockout period. The limit is only effective together with the fix for the separate issue in the registration page of the same flow, which is addressed in the same release, because that page could otherwise be used to remove the second factor with the password alone. Desktop mode is not affected.\n\nThis issue affects pgAdmin 4: from 6.3 before 9.20. The lower bound is the first release with multi-factor authentication and was determined by reading the source of each release, not by running it.",
+                "severity": "HIGH",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "9.8-2.fc43",
+                        "identifier": "fc43",
+                        "fixed": "9.18-2.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-145793": {
+                "cve_id": "CVE-2026-145793",
+                "title": "In server mode, pgAdmin 4 can require a second authentication fac ...",
+                "description": "In server mode, pgAdmin 4 can require a second authentication factor after the password. The page that registers and removes second-factor methods, /mfa/register, only required the second factor for GET requests. The POST requests that change the registered methods were never checked. A person who knew a user's password but not the second factor could therefore remove the user's registered methods, or register one of their own: an authenticator secret generated for them, or an email address they chose. Removing the last method also let the session through every page that requires multi-factor authentication, because a user with no registered method is treated as having passed it.\n\nA second path reached the same result without removing anything. The registration step that mails a code stored the code where the validation page, /mfa/validate, accepts it. A session that had passed only the password could mail a code to an address it chose and enter it on the validation page to pass the second factor, and the victim saw no change to their registered methods.\n\nExploitation requires the user's password. The attacker then acts as that user, and can leave a method of their own registered as a backdoor.\n\nThe fix applies the second-factor check to every request to the registration page before it is handled: a session that has not passed the second factor, for a user who has at least one method registered, is sent to the validation page. A user with no registered method can still register one first, which MFA_FORCE_REGISTRATION relies on. Codes sent during registration are kept in a store that the validation page never reads. The fix is effective against password guessing of the second factor only together with the fix that limits failed code attempts, which is shipped in the same release. Desktop mode is not affected.\n\nThis issue affects pgAdmin 4: from 6.3 before 9.20. The lower bound is the first release with multi-factor authentication and was determined by reading the source of each release, not by running it.",
+                "severity": "HIGH",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "9.8-2.fc43",
+                        "identifier": "fc43",
+                        "fixed": "9.18-2.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-145794": {
+                "cve_id": "CVE-2026-145794",
+                "title": "In server mode pgAdmin 4 lets an administrator share a server wit ...",
+                "description": "In server mode pgAdmin 4 lets an administrator share a server with other users. A user who does not own a shared server has their own record of it, but pgAdmin copied or showed secrets from the owner's server definition to that user. Any authenticated user of a shared server could read the owner's secrets:\n\n- The SSL key password (the sslpassword connection parameter) and any password connection parameter were copied into the user's own shared server record and shown in its properties and in the connection string, which also showed them in full. From 6.20.\n- The OAuth client secret of the server was copied and shown the same way. From 9.7.\n- The Query Tool's new connection dialog listed the owner's connection parameters in full, including these secrets. From 9.0.\n- A connection manager built before the user had a shared server record, for example by the connection status check, was built from the owner's definition and kept it, so the properties went on showing the owner's values.\n- An ad hoc connection made from a shared server also copied the owner's SSH tunnel identity and password exec command.\n\nThe exposed values do not by themselves give access to the owner's database. A password connection parameter, which can only be set through the API or an import, is the exception: with the owner's role used as the shared username, it allows connecting as the owner.\n\nExploitation requires an authenticated pgAdmin account that has access to a shared server whose owner stored one of these values. Desktop mode is not affected.\n\nThe fix never copies or shows these secrets to a non-owner, and an ad hoc connection no longer copies the owner's SSH tunnel identity or password exec command. The OAuth client secret, the password and sslpassword parameters are treated like the owner's other credentials, a user's own record is used until it exists so that all views see the user's own data, the connection string masks these parameters, and a migration removes the copies already made while keeping values a user set for themselves.\n\nThis issue affects pgAdmin 4: from 6.20 before 9.20, with the OAuth client secret from 9.7 and the new connection dialog from 9.0. The bounds were determined by reading the source of each release, not by running it.",
+                "severity": "MEDIUM",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "9.8-2.fc43",
+                        "identifier": "fc43",
+                        "fixed": "9.18-2.fc43"
+                    }
+                ]
+            },
+            "CVE-2026-145795": {
+                "cve_id": "CVE-2026-145795",
+                "title": "The Import/Export Data tool of pgAdmin 4 built a psql \\copy comma ...",
+                "description": "The Import/Export Data tool of pgAdmin 4 built a psql \\copy command from a query or object names and passed it to psql, which splits the command into tokens itself, stepping through each quoted token by the length of a character in the current client encoding. The server decides that encoding and can change it at any time: a role or database default, PGOPTIONS, a login event trigger, or a malicious server can switch it to a multibyte encoding such as EUC_JP, SJIS, GBK or BIG5. The trailing byte of a UTF-8 character in the text then swallows the closing quote, psql splits the command differently from pgAdmin's own validation, and a crafted query export reaches a live TO PROGRAM clause, which psql runs on the pgAdmin host before the server sees the statement. This is a different flaw from the earlier backslash and parenthesis issue CVE-2026-17566 and its incomplete fix CVE-2026-116241: the checks added for those issues are bypassed by the encoding mismatch.\n\nIn server mode the command runs as the operating system account that runs pgAdmin. In desktop mode the query is the user's own text, so only object names can come from a hostile server, and the command would run on the user's own workstation. Exploitation requires that a user runs an Import/Export of a query, or of an object whose name an attacker chose, against a server whose client encoding an attacker can set.\n\nThe fix, on Linux and macOS, sends a plain COPY ... TO STDOUT or COPY ... FROM STDIN as a command that psql passes to the server without parsing it, so no user or server text is tokenised by psql. On Windows, psql opens its streams in text mode, which would corrupt the data, so \\copy is kept there and a query or name containing non-ASCII text is refused, because no multibyte encoding starts a character with an ASCII byte.\n\nThis issue affects pgAdmin 4: at least from 9.4 before 9.20. The query export that reaches TO PROGRAM is present in 9.4 and was never closed in any later release. The export of table or column names uses the same \\copy template in much earlier releases, back to 1.0, but whether a crafted name reaches code execution there has not been tested, so no earlier version is claimed. The bounds were determined by reading the source of each release, not by running it.",
+                "severity": "HIGH",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "9.8-2.fc43",
+                        "identifier": "fc43",
+                        "fixed": "9.18-2.fc43"
                     }
                 ]
             },
