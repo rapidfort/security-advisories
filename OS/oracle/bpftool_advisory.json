@@ -64599,6 +64599,20 @@
                     }
                 ]
             },
+            "CVE-2025-22083": {
+                "cve_id": "CVE-2025-22083",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nvhost-scsi: Fix handling of multiple calls to vhost_scsi_set_endpoint\n\nIf vhost_scsi_set_endpoint is called multiple times without a\nvhost_scsi_clear_endpoint between them, we can hit multiple bugs\nfound by Haoran Zhang:\n\n1. Use-after-free when no tpgs are found:\n\nThis fixes a use after free that occurs when vhost_scsi_set_endpoint is\ncalled more than once and calls after the first call do not find any\ntpgs to add to the vs_tpg. When vhost_scsi_set_endpoint first finds\ntpgs to add to the vs_tpg array match=true, so we will do:\n\nvhost_vq_set_backend(vq, vs_tpg);\n...\n\nkfree(vs->vs_tpg);\nvs->vs_tpg = vs_tpg;\n\nIf vhost_scsi_set_endpoint is called again and no tpgs are found\nmatch=false so we skip the vhost_vq_set_backend call leaving the\npointer to the vs_tpg we then free via:\n\nkfree(vs->vs_tpg);\nvs->vs_tpg = vs_tpg;\n\nIf a scsi request is then sent we do:\n\nvhost_scsi_handle_vq -> vhost_scsi_get_req -> vhost_vq_get_backend\n\nwhich sees the vs_tpg we just did a kfree on.\n\n2. Tpg dir removal hang:\n\nThis patch fixes an issue where we cannot remove a LIO/target layer\ntpg (and structs above it like the target) dir due to the refcount\ndropping to -1.\n\nThe problem is that if vhost_scsi_set_endpoint detects a tpg is already\nin the vs->vs_tpg array or if the tpg has been removed so\ntarget_depend_item fails, the undepend goto handler will do\ntarget_undepend_item on all tpgs in the vs_tpg array dropping their\nrefcount to 0. At this time vs_tpg contains both the tpgs we have added\nin the current vhost_scsi_set_endpoint call as well as tpgs we added in\nprevious calls which are also in vs->vs_tpg.\n\nLater, when vhost_scsi_clear_endpoint runs it will do\ntarget_undepend_item on all the tpgs in the vs->vs_tpg which will drop\ntheir refcount to -1. Userspace will then not be able to remove the tpg\nand will hang when it tries to do rmdir on the tpg dir.\n\n3. Tpg leak:\n\nThis fixes a bug where we can leak tpgs and cause them to be\nun-removable because the target name is overwritten when\nvhost_scsi_set_endpoint is called multiple times but with different\ntarget names.\n\nThe bug occurs if a user has called VHOST_SCSI_SET_ENDPOINT and setup\na vhost-scsi device to target/tpg mapping, then calls\nVHOST_SCSI_SET_ENDPOINT again with a new target name that has tpgs we\nhaven't seen before (target1 has tpg1 but target2 has tpg2). When this\nhappens we don't teardown the old target tpg mapping and just overwrite\nthe target name and the vs->vs_tpg array. Later when we do\nvhost_scsi_clear_endpoint, we are passed in either target1 or target2's\nname and we will only match that target's tpgs when we loop over the\nvs->vs_tpg. We will then return from the function without doing\ntarget_undepend_item on the tpgs.\n\nBecause of all these bugs, it looks like being able to call\nvhost_scsi_set_endpoint multiple times was never supported. The major\nuser, QEMU, already has checks to prevent this use case. So to fix the\nissues, this patch prevents vhost_scsi_set_endpoint from being called\nif it's already successfully added tpgs. To add, remove or change the\ntpg config or target name, you must do a vhost_scsi_clear_endpoint\nfirst.",
+                "severity": "HIGH",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "0:5.14.0-70.13.1.0.3.el9_0",
+                        "fixed": "0:5.15.0-327.226.5.2.el9uek",
+                        "identifier": "el9"
+                    }
+                ]
+            },
             "CVE-2025-22090": {
                 "cve_id": "CVE-2025-22090",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
@@ -87436,19 +87450,6 @@
                     }
                 ]
             },
-            "CVE-2026-139735": {
-                "cve_id": "CVE-2026-139735",
-                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
-                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nscsi: mpi3mr: Fix buffer overflow in BSG passthrough request copy\n\nThe size of an incoming BSG request is checked using a variable that is\nnarrower than the field it is read from, so large values wrap and pass the\ncheck. The copy that follows then uses the full value and writes past the\nrequest buffer.\n\nWiden the variable and copy only the amount that was checked.",
-                "severity": "HIGH",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "0",
-                        "identifier": "el9"
-                    }
-                ]
-            },
             "CVE-2026-139736": {
                 "cve_id": "CVE-2026-139736",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
@@ -89150,10 +89151,11 @@
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ntcp: fix NULL pointer dereference when restarting a Fast Open listener\n\nWhen a valid RST is received for a Fast Open child accepted before the\nthree-way handshake completes, reqsk_fastopen_remove() adds the\nrequest_sock to the listener's RST list if the listener is in TCP_LISTEN.\n\nAn application can call shutdown(SHUT_RD) on a listener socket.\ninet_csk_listen_stop() checks rskq_rst_head without holding\nfastopenq.lock. If rskq_rst_head is NULL, it does not acquire the lock\nand therefore does not synchronize with an insertion by\nreqsk_fastopen_remove() after that function has passed the TCP_LISTEN\ncheck.\n\nThe more likely outcome of this race, even without a subsequent\nlisten(), is a leak. If reqsk_fastopen_remove() inserts a request_sock\nafter inet_csk_listen_stop() observes an empty list and returns, the\nrequest_sock is stranded in rskq_rst_head and keeps a reference on the\nlistener. The socket is already in TCP_CLOSE, so a subsequent close()\ndoes not call inet_csk_listen_stop() again.\n\nIf listen() is called again on the same socket before the delayed list\ninsertion, the insertion can overlap the queue initialization in\nreqsk_queue_alloc(). If it occurs after rskq_rst_head is set to NULL but\nbefore rskq_rst_tail is set to NULL, rskq_rst_head points to the\nrequest_sock while rskq_rst_tail is NULL.\n\nWhen a valid RST is later received for another accepted Fast Open child,\nrskq_rst_head is not NULL, so reqsk_fastopen_remove() attempts to write\nthe request_sock pointer to rskq_rst_tail->dl_next while rskq_rst_tail is\nNULL. KASAN reports:\n\n  BUG: KASAN: null-ptr-deref in reqsk_fastopen_remove+0x147/0x210\n  Write of size 8 at addr 0000000000000088 by task swapper/3/0\n  ...\n  Call Trace:\n   <IRQ>\n   ...\n   reqsk_fastopen_remove+0x147/0x210\n   tcp_check_req+0xa70/0x1060\n   ...\n   tcp_rcv_state_process+0x1cb/0x2ae0\n   ...\n   tcp_v4_do_rcv+0x1fe/0x740\n   tcp_v4_rcv+0x1744/0x2070\n   ...\n   ip_protocol_deliver_rcu+0x5c/0x280\n   ip_local_deliver_finish+0x171/0x330\n   ip_local_deliver+0x107/0x370\n   ...\n   </IRQ>\n\nTo widen the race window, the issue was reproduced after adding\nmdelay(3000) immediately after reqsk_fastopen_remove() checks that the\nlistener is in TCP_LISTEN and immediately after reqsk_queue_alloc() sets\nrskq_rst_head to NULL.\n\nMake inet_csk_listen_stop() acquire fastopenq.lock regardless of the\nvalue of rskq_rst_head and detach the list while holding the lock. With\nthis synchronization, reqsk_fastopen_remove() either inserts the\nrequest_sock before inet_csk_listen_stop() acquires the lock, in which\ncase inet_csk_listen_stop() reclaims it, or sees that the listener is\nnot in TCP_LISTEN and does not insert anything.",
                 "severity": "MEDIUM",
-                "status": "open",
+                "status": "fixed",
                 "events": [
                     {
-                        "introduced": "0",
+                        "introduced": "0:5.14.0-70.13.1.0.3.el9_0",
+                        "fixed": "0:5.15.0-327.226.5.2.el9uek",
                         "identifier": "el9"
                     }
                 ]
@@ -90471,19 +90473,6 @@
                     }
                 ]
             },
-            "CVE-2026-143140": {
-                "cve_id": "CVE-2026-143140",
-                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
-                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nhv_netvsc: Stop PPI parsing on invalid metadata\n\nrndis_get_ppi() uses continue when a per-packet information entry has an\ninvalid size or offset, or cannot hold the requested metadata. However,\nthe remaining length and entry pointer are only updated at the bottom\nof the loop. Each error path therefore retries the same invalid entry\nindefinitely, repeatedly logging the error and preventing receive\nprocessing from completing.\n\nReturn NULL on these validation failures instead of continuing. This\nterminates the lookup when malformed metadata is encountered while\npreserving the existing behavior for valid entries.\n\nThe issue was reported through an internal bug-tracking system and\nconfirmed by manual code inspection. The pre-fix hang has not been\nreproduced locally.",
-                "severity": "HIGH",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "0",
-                        "identifier": "el9"
-                    }
-                ]
-            },
             "CVE-2026-143142": {
                 "cve_id": "CVE-2026-143142",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
@@ -90554,10 +90543,11 @@
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nipv4: keep XFRM headers out of corked skb lengths\n\n__ip_append_data() allocates space for dst.header_len in the first skb,\nbut includes that space in skb->len until __ip_make_skb() pulls it.\nFragment accounting uses an MTU that already excludes the XFRM headers.\nAs a result, the next skb can have a fraggap larger than its capped\ndatalen, and skb_copy_and_csum_bits() can overwrite its shared info.\n\nFor example, five AH tunnel states can reserve 500 bytes while leaving\nan effective MTU of 348. With 40 bytes of IPv4 options, the second skb\nhas room for 288 bytes of fragment data but receives a 500-byte gap\ncopy. The overwritten shared info is subsequently consumed by the skb\nrelease paths.\n\nReserve the XFRM headers together with the link-layer headroom instead.\nThis keeps skb->len, the gap-copy offsets and the trim lengths relative\nto the IPv4 packet throughout corking. The network and transport header\naddresses and the headroom available to XFRM at output are unchanged.\nBoth paged and linear allocations, including subsequent corked appends,\nuse the corrected accounting.",
                 "severity": "HIGH",
-                "status": "open",
+                "status": "fixed",
                 "events": [
                     {
-                        "introduced": "0",
+                        "introduced": "0:5.14.0-70.13.1.0.3.el9_0",
+                        "fixed": "0:5.15.0-327.226.5.2.el9uek",
                         "identifier": "el9"
                     }
                 ]
@@ -90567,10 +90557,11 @@
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nmptcp: reject DATA_ACKs against a reversed send interval\n\nack_update_msk() samples snd_nxt before taking the data lock, but reads\nsnd_una after taking it. Concurrent transmission and ACK processing can\ntherefore leave the sampled upper bound behind snd_una. Active-open\ncompletion also exposes a reversed interval when it initializes snd_una\nto IDSN + 1 while the socket-owned state synchronization is deferred.\n\nA peer-supplied 64-bit Data ACK half a sequence space away can pass both\nwraparound comparisons against such an interval. The resulting snd_una\ncan make __mptcp_retrans() inflate a fragment's already_sent field. Later\nACKs can then underflow data_len and cause out-of-bounds page fragments\nto be passed to TCP.\n\nRead snd_nxt after acquiring the data lock and reject reversed intervals\nbefore checking the received Data ACK. This keeps the interval shorter\nthan half the sequence space, so the existing upper-bound check cannot\naccept an advance beyond snd_nxt. Preserve the existing handling of old\nACKs and keep the transmit fields under their existing socket locking.",
                 "severity": "HIGH",
-                "status": "open",
+                "status": "fixed",
                 "events": [
                     {
-                        "introduced": "0",
+                        "introduced": "0:5.14.0-70.13.1.0.3.el9_0",
+                        "fixed": "0:5.15.0-327.226.5.2.el9uek",
                         "identifier": "el9"
                     }
                 ]
@@ -90580,23 +90571,11 @@
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nseg6: validate state in netfilter continuations\n\nWhen nf_hooks_lwtunnel is enabled, End.DX4 sends decapsulated packets\nthrough NF_INET_PRE_ROUTING. If DNAT changes the inner destination,\nnf_nat_ipv4_pre_routing() drops skb_dst(), and the continuation then\ndereferences the missing dst's lwtstate. This causes a KASAN NULL\npointer dereference and fatal exception panic.\n\nEnd.DX6 has the same issue with IPv6 DNAT. In seg6_iptunnel,\nPOST_ROUTING SNAT with an outbound XFRM policy can replace the dst before\nthe continuation resumes.\n\nValidate the current dst and expected lwtstate type in each NF_HOOK()\ncontinuation before calling the existing handler. Drop packets with\nmissing or incompatible state while preserving direct no-hook paths.\nThe helpers return bool because callers only need a validity check.\n\nTesting shows that the End.DX4 DNAT reproducer triggers a KASAN NULL\npointer dereference without this change and no longer does so with the\nfix. The SNAT+ESP/XFRM reproducer also completes without the reported\nfault. The in-tree End.DX4 netfilter forwarding selftest passes all four\nbidirectional checks with nf_hooks_lwtunnel disabled and enabled.",
                 "severity": "HIGH",
-                "status": "open",
+                "status": "fixed",
                 "events": [
                     {
-                        "introduced": "0",
-                        "identifier": "el9"
-                    }
-                ]
-            },
-            "CVE-2026-143150": {
-                "cve_id": "CVE-2026-143150",
-                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
-                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ntcp: fix request_sock use-after-free during Fast Open accept()\n\nCommit e3d95ad7da4f (\"inet: avoid fastopen lock for regular accept()\")\nmade inet_csk_accept() check tfo_listener before taking fastopenq.lock\nto avoid taking the lock for connections that did not use Fast Open.\n\nreqsk_fastopen_remove() clears tfo_listener while holding fastopenq.lock,\nthen reads req->sk. If inet_csk_accept() concurrently observes\ntfo_listener after it has been cleared, it skips fastopenq.lock and\ndrops the last reference to the request_sock. This can free the\nrequest_sock while reqsk_fastopen_remove() is still using it.\n\nIf the freed memory is reused for a new request_sock with req->sk ==\nNULL, the reset path in reqsk_fastopen_remove() can append the new\nrequest_sock to the original listener's list of requests that caused an\nRST. After the new request_sock is freed, the next append writes through\nthe stale rskq_rst_tail into freed memory.\n\nKASAN reported the following use-after-free when writing\nfastopenq->rskq_rst_tail->dl_next = req:\n\n  BUG: KASAN: slab-use-after-free in reqsk_fastopen_remove+0x142/0x210\n  Write of size 8 at addr ffff888108230688 by task swapper/5/0\n  ...\n  Call Trace:\n   <IRQ>\n   ...\n   reqsk_fastopen_remove+0x142/0x210\n   tcp_check_req+0x96f/0xdd0\n   ...\n   tcp_rcv_state_process+0x19c/0x26b0\n   ...\n   tcp_v4_do_rcv+0x16e/0x490\n   tcp_v4_rcv+0x14a0/0x1af0\n   ...\n   ip_protocol_deliver_rcu+0x39/0x1e0\n   ip_local_deliver_finish+0x124/0x1e0\n   ip_local_deliver+0xfb/0x1e0\n   ...\n   </IRQ>\n\nTo widen the race windows, mdelay(5) was added after newsk = req->sk,\nmdelay(20) after the if (req) reqsk_put(req) block, and mdelay(100)\nafter tcp_rsk(req)->tfo_listener = false. The KASAN report above was\nreproduced with this kernel.\n\nFor the lockless check, use tcp_sk(newsk)->syn_fastopen_child instead of\ntfo_listener, which reqsk_fastopen_remove() clears.\n\nsyn_fastopen_child is a field of the Fast Open child TCP socket\nreferenced by newsk, not of the request_sock. It is set before the child\nsocket is added to the accept queue. The paths that call\nreqsk_fastopen_remove() in response to a remote ACK or RST do not clear\nthis field.\n\ninet_csk_accept() uses this field to take fastopenq.lock only for Fast\nOpen child sockets and rechecks tfo_listener while holding the lock.\nConnections that did not use Fast Open continue to avoid the lock.",
-                "severity": "HIGH",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "0",
+                        "introduced": "0:5.14.0-70.13.1.0.3.el9_0",
+                        "fixed": "0:5.15.0-327.226.5.2.el9uek",
                         "identifier": "el9"
                     }
                 ]
@@ -90619,10 +90598,11 @@
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ntcp: do not coalesce segments after FIN\n\nA FIN consumes a sequence number. If another FIN segment is coalesced\ninto an skb that already carries FIN, end_seq advances to account for\nthe additional FIN, but tcp_flags still contains only one FIN bit.\n\nWhen the preceding gap is filled and tcp_ofo_queue() processes the\ncoalesced skb, rcv_nxt advances to the skb's end_seq. When the receive\npath consumes all data in the skb, copied_seq advances by the data\nlength and one sequence number for FIN. If three or more FIN segments\nhave been coalesced into one skb, tcp_inq() can still return a positive\nvalue after the receive queue becomes empty and the SOCK_DONE adjustment\nis applied.\n\nTCP_ZEROCOPY_RECEIVE is another consumer affected by this state.\ntcp_zerocopy_receive() takes its length from tcp_inq() and follows\nskb->next without checking for the end of the receive queue.\n\nSoftware kTLS receive is one consumer affected by this state. When\nstrp->copy_mode is false, tls_strp_msg_consume() calls the TCP helper\ntcp_read_done() to consume the current TLS record. In the reproducer,\ntcp_read_done() consumed the record data and one FIN before freeing the\nreceive skb.\n\nWhen kTLS looked for the next record, tcp_inq() reported at least\nTLS_HEADER_SIZE bytes even though the receive queue was empty.\ntcp_recv_skb() returned NULL, so tls_strp_load_anchor_with_queue() hit\nWARN_ON_ONCE() and returned without updating the anchor.\n\nSince tcp_inq() had reported at least TLS_HEADER_SIZE,\ntls_strp_read_sock() proceeded to tls_strp_check_queue_ok().\nskb_shinfo(strp->anchor)->frag_list still pointed to the freed receive\nskb. tls_strp_check_queue_ok() then read TCP_SKB_CB(first)->seq through\nthe stale pointer, causing a use-after-free.\n\nThe reproducer followed this call path:\n\n  tls_rx_rec_done()\n    tls_strp_msg_consume()\n      tcp_read_done()                       // frees the receive skb\n    tls_strp_check_rcv()\n      tls_strp_read_sock()\n        tls_strp_load_anchor_with_queue()   // returns after WARN_ON_ONCE()\n          tcp_recv_skb() == NULL\n        tls_strp_check_queue_ok()\n          TCP_SKB_CB(first)->seq            // reads the freed receive skb\n\nKASAN reported:\n\n  BUG: KASAN: slab-use-after-free in tls_strp_check_queue_ok.isra.0+0x5f/0x100\n  Read of size 4 at addr ffff888103169ca8 by task ktls-server/71\n  ...\n  Call Trace:\n   <TASK>\n   ...\n   tls_strp_check_queue_ok.isra.0+0x5f/0x100\n   tls_strp_check_rcv+0x2a9/0x400\n   ...\n   tls_sw_recvmsg+0x3ce/0xa10\n   ...\n   sock_recvmsg+0xea/0x100\n   __sys_recvfrom+0x142/0x1f0\n   ...\n   __x64_sys_recvfrom+0x76/0x90\n   do_syscall_64+0xdd/0x4a0\n   entry_SYSCALL_64_after_hwframe+0x77/0x7f\n   ...\n   </TASK>\n  ...\n  Freed by task 71:\n   ...\n   napi_skb_cache_put+0x24/0xf0\n   skb_attempt_defer_free+0x183/0x3b0\n   tcp_read_done+0x2d4/0x340\n   tls_strp_msg_consume+0x45/0x80\n   tls_sw_recvmsg+0x3c4/0xa10\n   ...\n\nIn tcp_try_coalesce(), skip coalescing when the destination skb already\ncarries FIN. tcp_add_backlog() calls skb_try_coalesce() directly instead\nof using this helper, so add the same check there. Since both paths check\nonly the destination skb, a final segment carrying data and FIN can still\nbe coalesced into an skb without FIN when the other coalescing checks pass.",
                 "severity": "HIGH",
-                "status": "open",
+                "status": "fixed",
                 "events": [
                     {
-                        "introduced": "0",
+                        "introduced": "0:5.14.0-70.13.1.0.3.el9_0",
+                        "fixed": "0:5.15.0-327.226.5.2.el9uek",
                         "identifier": "el9"
                     }
                 ]
@@ -90684,32 +90664,6 @@
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nnet: bridge: use one headroom snapshot for ND replies\n\nbr_nd_send() calls LL_RESERVED_SPACE(dev) once to size the reply skb and\nagain to reserve its headroom. When a port requiring more headroom is\nadded to the bridge, br_add_if() can increase dev->needed_headroom\nbetween the two calls. The reserved headroom can then exceed the space\naccounted for by alloc_skb().\n\nTake one headroom snapshot and use it for both the allocation size and\nskb_reserve().",
                 "severity": "MEDIUM",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "0",
-                        "identifier": "el9"
-                    }
-                ]
-            },
-            "CVE-2026-143159": {
-                "cve_id": "CVE-2026-143159",
-                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
-                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nnet/smc: fix link group ownership in handshake abort\n\nAn aborted first-contact handshake can hang the handshake worker on the\nsocket lock it already holds, reset the clcsock of a socket that has\nfallen back to TCP, or corrupt the alert-node lookup when the handshake\nretries with the same connection.\n\nThe abort leaves a connection registered in a link group that another\ncontext has already unlinked for termination: smc_conn_free() skips the\nunregister when lgr->list is empty, so the alert token and alert node\nstay in lgr->conns_all. If the handshake retries another device or SMC\nversion, smc_conn_create() creates a second link group and\nsmc_lgr_register_conn() inserts the same alert node into it: the token\nloop is skipped, rb_link_node() links a node that is still in the old\ntree into the new one, and a second sock_hold() is taken where only one\nsock_put() will follow. The old group's terminator then keeps returning\nthat node from rb_first() and can kill a connection that now belongs to\nthe new group.\n\nsmc_lgr_cleanup_early() also starts a second termination of the link\ngroup that is already being terminated, which takes lock_sock() on the\nsocket the handshake worker holds; if the termination work wins the race\ninstead, it later kills the freed connection and aborts the clcsock of a\nsocket that has fallen back to TCP. Making the unregister unconditional\nalso lets smc_conn_free() reach the delayed free work on a claimed link\ngroup, where the lockless freeing check can arm it after the owner has\ncancelled it.\n\nAlways unregister the connection, claim a link group for termination\nonce under lgr_lock, keep the link group alive across the abort, and arm\nthe delayed free work only under the same lock and cancel it\nsynchronously before the teardown. Drop an already freed connection in\nsmc_conn_kill() without running the connection and socket teardown.",
-                "severity": "HIGH",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "0",
-                        "identifier": "el9"
-                    }
-                ]
-            },
-            "CVE-2026-143160": {
-                "cve_id": "CVE-2026-143160",
-                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
-                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nnet/smc: fix lgr/lnk lifetime vs diag reader race\n\nThe diag dump walks the socket hash table under a read_lock and\ndereferences conn->lgr and conn->lnk. Several paths expose a window\nwhere a hashed socket has freed or partially freed conn/lgr/lnk state.\n\nFirst, smc_conn_abort() calls smc_conn_free() during early handshake\naborts while the socket is still hashed in SMC_INIT, synchronously\nfreeing the lgr on the smc_lgr_cleanup_early() path without holding the\nhash write_lock. A concurrent diag reader can load a non-NULL conn->lgr\nand dereference it after the kfree. Skip the connection, link group and\nDMB attributes in __smc_diag_dump() for sockets in SMC_INIT or\nSMC_CLOSED or fallen back to TCP, and take diag_mode from an is_smcd\nflag cached at connection creation.\n\nThe state filter alone does not close the race. A connection aborted by\na failed handshake can keep its alert token, because smc_conn_free()\nskips the unregister when smc_lgr_terminate_sched() has emptied\nlgr->list; close_work may also have been queued before the abort, as the\nCDC receive path is not excluded by the handshake's socket lock.\nsmc_close_passive_work() would then move the hashed socket from SMC_INIT\nto SMC_APPCLOSEWAIT1 or SMC_PROCESSABORT, states the filter does not\ncover, and later run a passive-closing sock_put() that\nsmc_connect_decline_fallback() dropped already. Return early from\nsmc_close_passive_work() when the connection was freed; the check holds\nthe socket lock that every smc_conn_free() caller holds as well, so a\nhashed socket with a freed connection stays in SMC_INIT or SMC_CLOSED\nuntil release.\n\nThis changes the sock_diag output for such sockets: the connection, link\ngroup and DMB attributes are omitted, which smcss does not read for\nsockets in these states, while SMC_DIAG_FALLBACK is still reported and\nan SMC-D socket in SMC_INIT or SMC_CLOSED still reports\nSMC_DIAG_MODE_SMCD from the cached flag. A fallback socket is a plain\nTCP socket with no SMC connection state to report; the stale conn fields\nleft behind by smc_conn_abort() must not be read.\n\nSecond, in smc_conn_kill() on SMC-D with dmb_nocopy, smcd_buf_detach()\nNULLs and frees conn->sndbuf_desc while the socket is still hashed. A\nconcurrent diag reader entering the CONNINFO block can dereference the\nfreed descriptor. Unhash the socket right before smcd_buf_detach(). As a\nresult, killed ACTIVE and APPCLOSEWAIT sockets that are still open are\nno longer visible to smcss on loopback-ism devices.\n\nThird, in the terminal teardown branches of smc_close_active_abort()\n(PEERCLOSEWAIT and PROCESSABORT groups) and in smc_close_passive_work(),\nsmc_conn_free() drops lgr and lnk references while the socket is still\nhashed. Unhash immediately before each smc_conn_free() call at those\nsites. Sockets killed in those close states are therefore unhashed, and\ntheir inuse accounting dropped, before close(), even if the fd is still\nopen.\n\nFourth, use smp_load_acquire() / smp_store_release() on sk_state to\norder these checks on weakly ordered CPUs. A reader that observes\nSMC_ACTIVE is guaranteed to see the connection setup that preceded the\nstore; a reader that observes SMC_CLOSED from smc_listen_out_err() skips\nthe connection fields in any case, so that particular store is hardening\nkept for uniformity, not a required ordering.\n\nAdditionally, in __smc_diag_dump(), use the cached link->ibname instead\nof link->smcibdev->ibdev->name, avoiding a NULL pointer dereference or\nuse-after-free of the IB device when __smcr_link_clear() zeroes the link\nduring concurrent SMC-R link failover. The link data is still read\nwithout conns_lock or send_lock, so a dump racing a failover may\ntransiently report zeroed or mixed link fields; this does not affect\nmemory safety and the next dump reports the new link. Like the SMC\nnetlink link dump and the tracepoints, the name is the one cached at\nlink creation time.",
-                "severity": "HIGH",
                 "status": "open",
                 "events": [
                     {
@@ -91139,10 +91093,11 @@
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nfou: gue: check IP version of held packets for direct IP encapsulation\n\nFor GUE version 0, gue_gro_receive() compares the base GUE header and\nits optional fields with every held packet. For GUE version 1 (direct\nIP encapsulation), it skips this comparison and selects the next GRO\nhandler only from the IP version of the incoming packet.\n\nA held version 0 GUE packet from the same outer flow therefore stays\neligible. For example, a GUE/IPv4/UDP packet can be aggregated with a\ndirect IPv4/TCP packet, and inet_gro_receive() then parses the held\npacket's GUE header as an IPv4 header.\n\nClear same_flow for held packets whose first nibble does not match the\nincoming IP version. A valid version 0 GUE header always has a first\nnibble between 0 and 3, so this also separates the two GUE formats.\nThe reverse case is already handled: the version 0 path compares the\nwhole base GUE header, including the version bits.",
                 "severity": "HIGH",
-                "status": "open",
+                "status": "fixed",
                 "events": [
                     {
-                        "introduced": "0",
+                        "introduced": "0:5.14.0-70.13.1.0.3.el9_0",
+                        "fixed": "0:5.15.0-327.226.5.2.el9uek",
                         "identifier": "el9"
                     }
                 ]
@@ -91256,10 +91211,11 @@
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nnet: require a full socket in sock_confirm_neigh()\n\nAn skb can retain dst_pending_confirm after its original output and\nsocket owner have changed. For example, a raw MSG_CONFIRM packet can\ncross veth, have a TCP request socket assigned by TPROXY, and be bridged\ninto gretap. Neighbor output for the outer packet then calls\nsock_confirm_neigh() with the request socket in skb->sk.\n\nThe helper unconditionally treats a non-NULL skb->sk as a full socket\nwhen accessing sk_dst_pending_confirm. TCP request and TIME_WAIT sockets\ndo not contain that field. This produces an out-of-bounds four-byte read\nand, if the word is nonzero, an out-of-bounds four-byte zero write. A\nKASAN-enabled kernel reports:\n\n  BUG: KASAN: slab-out-of-bounds in ip_finish_output2+0xc9f/0xd60\n  Read of size 4 at addr ffff8880bdc3d880 by task tproxy_dst_conf/1771\n\nRequire sk_fullsock() before accessing the socket field, moving the\nexisting helper earlier in the header to make it available here. Keep\nneigh_confirm() independent of the socket type so the skb's neighbor\nconfirmation still works, including for socketless packets. This also\ncovers the IPv6, VRF, and BPF neighbor-output callers.",
                 "severity": "MEDIUM",
-                "status": "open",
+                "status": "fixed",
                 "events": [
                     {
-                        "introduced": "0",
+                        "introduced": "0:5.14.0-70.13.1.0.3.el9_0",
+                        "fixed": "0:5.15.0-327.226.5.2.el9uek",
                         "identifier": "el9"
                     }
                 ]
@@ -91992,6 +91948,20 @@
                     }
                 ]
             },
+            "CVE-2026-143300": {
+                "cve_id": "CVE-2026-143300",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nvhost-scsi: validate event queue descriptor direction\n\nvhost_get_vq_desc() returns the number of device readable (output) and\ndevice writable (input) iovec segments. A guest can submit an eventq\ndescriptor chain that fills vq->iov with output segments, setting out\nto ARRAY_SIZE(vq->iov) and in to zero.\n\nWhen the host later queues a vhost-scsi event, vhost_scsi_do_evt_work()\nuses out as the index of the first input segment. This accesses one element\nbeyond vq->iov and triggers an array-index-out-of-bounds report. With\npanic_on_warn enabled, the report panics the host.\n\nThe event queue accepts device writable buffers only. Reject chains that\ncontain output segments or lack an input segment before using out as an\nindex. The input check prevents the out-of-bounds access, while the output\ncheck validates the eventq descriptor direction.\n\nI found the descriptor direction issue myself, though the patch was\nwritten with AI assistance.  The out-of-bounds read with an\noutput-only chain was separately reported by Jia Jia.",
+                "severity": "UNKNOWN",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "0:5.14.0-70.13.1.0.3.el9_0",
+                        "fixed": "0:5.15.0-327.226.5.2.el9uek",
+                        "identifier": "el9"
+                    }
+                ]
+            },
             "CVE-2026-143307": {
                 "cve_id": "CVE-2026-143307",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
@@ -92556,10 +92526,11 @@
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nscsi: target: Validate REGISTER AND MOVE TransportID length\n\nREGISTER AND MOVE has a 24-byte parameter-list header followed by a\nTransportID.  A 24-byte parameter list with a zero TransportID length\npasses the existing tid_len + 24 check, then the handler reads buf[24] for\nthe TransportID protocol identifier, one byte past the received parameter\nlist.\n\nA TransportID is at least 24 bytes.  Reject shorter TransportIDs and\ncompare the declared length with the bytes following the header before\nreading buf[24].\n\nA malformed PR OUT sent through vhost-scsi triggered this read on a KASAN\nkernel.  The command is now rejected with INVALID PARAMETER LIST before\nbuf[24] is accessed.",
                 "severity": "MEDIUM",
-                "status": "open",
+                "status": "fixed",
                 "events": [
                     {
-                        "introduced": "0",
+                        "introduced": "0:5.14.0-70.13.1.0.3.el9_0",
+                        "fixed": "0:5.15.0-327.226.5.2.el9uek",
                         "identifier": "el9"
                     }
                 ]
@@ -93479,10 +93450,11 @@
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nnet: prevent receive header offset overflow during decapsulation\n\nRepeated decapsulation can leave skb->data far from skb->head while\nthe remaining packet data is still valid. Since the skb header positions\nare 16-bit offsets, a later header update can truncate and make header\naccess use unrelated bytes and eventually crash.\n\nLimit receive headroom to 32 KiB. This is well beyond the headroom of\nnormal packets while allowing the networking stack to pull enough\nheaders in a single pass without overflowing 16-bit header offsets.\n\nTunnel decapsulation re-enters __netif_receive_skb_core(), so its check\nprotects nested IPIP and GRE. FOU and GUE bypass receive core, so check\ntheir IPv4 and IPv6 resubmission paths too. Together, these checks\nprevent 16-bit header-offset truncation in cases of repeated\ndecapsulation.\n\nReport these rejections with the SKB_RX_HEADROOM drop reason.",
                 "severity": "HIGH",
-                "status": "open",
+                "status": "fixed",
                 "events": [
                     {
-                        "introduced": "0",
+                        "introduced": "0:5.14.0-70.13.1.0.3.el9_0",
+                        "fixed": "0:5.15.0-327.226.5.2.el9uek",
                         "identifier": "el9"
                     }
                 ]
@@ -112349,19 +112321,6 @@
                     }
                 ]
             },
-            "CVE-2026-64125": {
-                "cve_id": "CVE-2026-64125",
-                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
-                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nnet: bcmgenet: keep RBUF EEE/PM disabled\n\nSetting RBUF_EEE_EN | RBUF_PM_EN in RBUF_ENERGY_CTRL breaks the RX\npath on GENET hardware once MAC EEE becomes active. RX traffic stops\nflowing while the link stays up and the usual descriptor/RX error\ncounters remain quiet. In that state the MAC still accepts frames\n(rbuf_ovflow_cnt keeps climbing) but RBUF no longer forwards them to\nDMA, so rx_packets is no longer incremented at the netdev level. On\nsome boards the corruption ends up as a paging fault in\nskb_release_data via bcmgenet_rx_poll on an LPI exit.\n\nReproduced on Pi 4B (BCM2711 + BCM54213PE) and confirmed by Florian\nFainelli on an internal Broadcom 4908-family board with the same crash\nsignature. RBUF_PM_EN is not publicly documented.\n\nThis shows up more often now that phy_support_eee() enables EEE by\ndefault, but it also affects older kernels as soon as TX LPI is\nturned on via ethtool, so it is not specific to recent changes.\n\nAlways clear RBUF_EEE_EN | RBUF_PM_EN in bcmgenet_eee_enable_set so\nthe bits stay off across resets. UMAC and TBUF setup is left alone so\nTX-side EEE keeps working.",
-                "severity": "MEDIUM",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "0",
-                        "identifier": "el9"
-                    }
-                ]
-            },
             "CVE-2026-64126": {
                 "cve_id": "CVE-2026-64126",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
@@ -125382,19 +125341,6 @@
                     {
                         "introduced": "0:5.14.0-70.13.1.0.3.el9_0",
                         "fixed": "0:5.15.0-325.220.5.el9uek",
-                        "identifier": "el9"
-                    }
-                ]
-            },
-            "CVE-2026-74578": {
-                "cve_id": "CVE-2026-74578",
-                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
-                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ncrypto: algif_skcipher - force synchronous processing on trees without ctx->state\n\nThe AIO/async path in skcipher_recvmsg() passes the socket-wide ctx->iv\ndirectly into the skcipher request. After io_submit() the socket lock is\ndropped and the request is processed asynchronously, so a concurrent\nsendmsg(ALG_SET_IV) can overwrite ctx->iv and make the in-flight request\nrun under an attacker-controlled IV. For CTR/stream modes this is\nIV/keystream reuse and lets an unprivileged user recover the plaintext of\na concurrent operation.\n\nSnapshotting ctx->iv into per-request storage for the async path is not\nsufficient. For ciphers with statesize == 0 - which includes cbc and ctr -\nthe MSG_MORE inter-chunk IV chaining is carried solely by the in-place\nreq->iv writeback, which a snapshot redirects into per-request memory that\naf_alg_free_resources() releases on completion, silently producing wrong\noutput. Writing the IV back from the completion callback instead is not\npossible either: that would require lock_sock() there, but the callback can\nrun in softirq/atomic context, so it must not sleep.\n\nMake the operation synchronous instead, which removes both the IV race and\nany writeback race. This is equivalent to the upstream resolution, commit\nfcc77d33a34c (\"net: Remove support for AIO on sockets\"), which removed the\nAIO socket path across net/ entirely and so produces the same end state for\nthis file. This patch deviates from that commit deliberately: rather than\nremoving AIO socket support tree-wide, which would be far too invasive for\nstable, it removes only the AIO branch in crypto/algif_skcipher.c.\nio_submit() now completes synchronously; AF_ALG async is rarely used in\npractice.\n\nThe -EIOCBQUEUED check in skcipher_recvmsg() is now dead but harmless,\nand is left alone to keep the fix minimal.\n\nTested on 6.6.y: attacker IV injection dropped from 2296/200000 to 0/200000\nafter the change; MSG_MORE chunked CTR output bit-identical to single-shot.",
-                "severity": "MEDIUM",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "0",
                         "identifier": "el9"
                     }
                 ]
