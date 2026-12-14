@@ -119,6 +119,10 @@ Each advisory file is a JSON object with the following structure:
             "fixed": "1.3.2-r0",
             "identifier": "el9"
           }
+        ],
+        "references": [
+          "https://security.alpinelinux.org/vuln/CVE-2026-27171",
+          "https://nvd.nist.gov/vuln/detail/CVE-2026-27171"
         ]
       }
     }
@@ -143,6 +147,7 @@ Each advisory file is a JSON object with the following structure:
 | `severity` | string | One of `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`, `UNKNOWN`, or an empty string |
 | `status` | string | `"open"` (no fix available) or `"fixed"` (patch exists) |
 | `events` | array | Version range entries describing affected and fixed versions |
+| `references` | array | Up to 3 reference URLs for the CVE. Absent when none are available. |
 
 ### Event Fields
 
