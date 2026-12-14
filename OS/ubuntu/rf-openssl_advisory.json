@@ -945,21 +945,27 @@
                 "title": "Issue summary: An application that passes additional authenticate ...",
                 "description": "Issue summary: An application that passes additional authenticated data to\nEVP_EncryptUpdate() or EVP_DecryptUpdate() after the plaintext when using\nAES-SIV may have that data excluded from authentication, while the call still\nreports success.\n\nImpact summary: Data an application intended to authenticate within a message\nis silently left unauthenticated. An attacker can forge the AAD in messages\nsent or received by such an application.\n\nCWE: CWE-345: Insufficient Verification of Data Authenticity\n\nDescription: AES-SIV in the default provider is an AEAD mode, and\nEVP_EncryptUpdate() and EVP_DecryptUpdate() are expected to fold every piece\nof additional authenticated data (AAD) into the S2V state before the tag is\ncomputed. When an application supplies AAD after the plaintext,\naes_siv_cipher() still hands it to ossl_siv128_aad(), but the tag has already\nbeen computed and that state is never read again. The call returns success and\nleaves nothing on the error queue.\n\nOnly applications that use AES-SIV through the default provider and pass AAD\nin that order are exposed. The usual sequence, setting the tag and supplying\nAAD before the ciphertext, is unaffected, and OpenSSL's own TLS, QUIC and CMS\nimplementations do not use AES-SIV this way. Other AEAD ciphers either reject\nlate AAD or authenticate it.\n\nA signer that supplies AAD after the plaintext produces a tag covering only\nthe AAD sent before it, so an attacker can drop the later AAD and the message\nstill verifies. The severity is Low because the flaw depends on an unusual\ncall order chosen by the application.\n\nFIPS impact: no\nThe AES-SIV algorithms are not FIPS validated.",
                 "severity": "MEDIUM",
-                "status": "open",
+                "status": "fixed",
                 "events": [
+                    {
+                        "introduced": "0:3.0.13-0ubuntu3",
+                        "fixed": "0:3.0.13-0ubuntu3.19~surge1",
+                        "identifier": "ubuntu"
+                    },
                     {
                         "introduced": "3.0.13-1rfubuntu3.1~rf.1",
                         "fixed": "0:3.5.0-10rfubu+rf.0",
                         "identifier": "rf"
                     },
                     {
+                        "introduced": "0:3.0.2-0ubuntu1",
+                        "fixed": "0:3.0.2-0ubuntu1.32~surge1",
+                        "identifier": "ubuntu"
+                    },
+                    {
                         "introduced": "3.5.7-10rfubu+rf.0",
                         "fixed": "3.5.9-11rfubu+rf.199",
                         "identifier": "rf"
-                    },
-                    {
-                        "introduced": "0:3.0.2-0ubuntu1",
-                        "identifier": "ubuntu"
                     }
                 ]
             },
@@ -1468,29 +1474,6 @@
                     },
                     {
                         "introduced": "0:3.5.5-1ubuntu4",
-                        "identifier": "ubuntu"
-                    }
-                ]
-            },
-            "CVE-2026-35190": {
-                "cve_id": "CVE-2026-35190",
-                "title": "Issue summary: A server configured with the Suite B certificate f ...",
-                "description": "Issue summary: A server configured with the Suite B certificate flag through\nSSL_CTX_set_cert_flags() and with TLS 1.3 enabled may read past the end of a\nfixed group list when it processes a ClientHello whose supported_groups and\nkey_share contain no Suite B group.\n\nImpact summary: A remote client can send a ClientHello that makes the server\nread past the end of a static array. The values read are never returned to the\nclient, so no memory is disclosed; on builds with sanitizers or hardened\nallocators the read may crash the process, causing Denial of Service.\n\nCWE: CWE-125: Out-of-bounds Read\n\nDescription: When the Suite B certificate flag is set, OpenSSL restricts the\naccepted groups to P-256 and P-384 by substituting a fixed two-element list\nfor the configured group list. The tuple machinery used for key-share\nselection was not updated for this substitution: tls1_get_group_tuples() still\nreturns the configured tuples, which by default describe eight groups. The\nserver-side walk in tls_parse_ctos_key_share() then advances through the\ntwo-element list using those tuple counts without checking the cumulative\noffset against the number of groups present.\n\nOnly applications that call SSL_CTX_set_cert_flags() with\nSSL_CERT_FLAG_SUITEB_128_LOS and leave TLS 1.3 enabled are affected. The\nopenssl s_server -suiteB_128 option sets an X.509 verification parameter\ninstead, so the stock command line server is not vulnerable. Default\nconfigurations do not reach this code.\n\nA client that offers only groups outside the Suite B set, such as X25519,\nforces every tuple to be walked and the read to run past the array. The bytes\nread are compared against client group IDs and never sent back, so no memory\nis disclosed. On builds with address sanitizers or hardened allocators the\nread can abort the process; in ordinary release builds it reads a few bytes of\nadjacent constant data.\n\nFIPS impact: no\nThe affected code is outside the FIPS module boundary.",
-                "severity": "MEDIUM",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "3.5.7-10rfubu+rf.0",
-                        "fixed": "3.5.9-11rfubu+rf.3",
-                        "identifier": "rf"
-                    },
-                    {
-                        "introduced": "3.5.9-11rfubu+rf.99",
-                        "fixed": "3.5.9-11rfubu+rf.199",
-                        "identifier": "rf"
-                    },
-                    {
-                        "introduced": "0:3.5.5-1ubuntu3",
                         "identifier": "ubuntu"
                     }
                 ]
@@ -2437,29 +2420,6 @@
                     }
                 ]
             },
-            "CVE-2026-84785": {
-                "cve_id": "CVE-2026-84785",
-                "title": "Issue summary: A QUIC peer that sends many small out-of-order STR ...",
-                "description": "Issue summary: A QUIC peer that sends many small out-of-order STREAM fragments\nwhile withholding the first byte of the stream may cause OpenSSL to buffer\na large number of reassembly nodes occupying much larger memory than\nthe actual data sent.\n\nImpact summary: A remote peer can pin large amounts of memory on a server that\naccepts incoming QUIC streams, potentially exhausting memory and causing\nDenial of Service.\n\nCWE: CWE-770: Allocation of Resources Without Limits or Throttling\n\nDescription: QUIC receive flow control limits the highest byte offset a peer\nmay reach on a stream. It does not limit how many out-of-order fragments the\nreceiver buffers. OpenSSL allocates a reassembly node for each non-adjacent\nSTREAM fragment and never caps the count. A peer that opens a stream and sends\nmany one-byte fragments at increasing offsets, while withholding the first\nbyte, makes the receiver retain one node per fragment without delivering any\ndata.\n\nOnly applications that accept incoming streams are exposed. With the default\npolicy, which rejects peer-initiated streams, the stream is torn down before\nstate accumulates. Because the read side never advances past the missing\nprefix, the flow control window never slides and the nodes stay pinned for the\nlife of the connection.\n\nThe per-stream window bounds the highest offset, so the memory one stream can\npin is finite, but it can reach tens of megabytes and, across many streams and\nconnections, drive memory pressure and Denial of Service. The severity is\nlimited because the exhaustion is bounded by flow control and requires a\nnon-default configuration.\n\nFIPS impact: no\nThe affected code is outside the FIPS module boundary.",
-                "severity": "MEDIUM",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "3.5.7-10rfubu+rf.0",
-                        "fixed": "3.5.9-11rfubu+rf.6",
-                        "identifier": "rf"
-                    },
-                    {
-                        "introduced": "3.5.9-11rfubu+rf.99",
-                        "fixed": "3.5.9-11rfubu+rf.199",
-                        "identifier": "rf"
-                    },
-                    {
-                        "introduced": "0:3.5.5-1ubuntu3",
-                        "identifier": "ubuntu"
-                    }
-                ]
-            },
             "CVE-2026-84786": {
                 "cve_id": "CVE-2026-84786",
                 "title": "Issue summary: A DANE-enabled TLS client may crash by dereferenci ...",
@@ -2496,29 +2456,6 @@
                         "introduced": "3.5.9-11rfubu+rf.99",
                         "fixed": "3.5.9-11rfubu+rf.199",
                         "identifier": "rf"
-                    }
-                ]
-            },
-            "CVE-2026-88822": {
-                "cve_id": "CVE-2026-88822",
-                "title": "Issue summary: QUIC, when performing automated peer detection, ma ...",
-                "description": "Issue summary: QUIC, when performing automated peer detection, may allow\nuninitialized stack data to leak into the received address which is then used\nas the destination for outgoing packets.\n\nImpact summary: Applications using QUIC's automated peer detection mechanism\nmay receive an invalid address, leading to connection loss and disclosure of\nuninitialized stack data to an attacker observing the outgoing network traffic.\n\nCWE: CWE-457 (Use of Uninitialized Variable)\n\nDescription: The OpenSSL QUIC stack contains a feature in which, when using an\nalready connected socket, it will auto-detect the peer address during the SSL\nhandshake.  This feature uses the getpeername() function, passing a buffer of\nsufficient length to hold any supported address family, but passes a buffer\nlength that is only sized such that larger addresses, such as IPv6, cannot be\nretrieved. The getpeername() function however, still returns the full address\nlength, which is accepted as the valid input buffer length, leading to the\naddress buffer containing uninitialized stack data instead of the actual peer\naddress. The invalid peer address is then used as destination for the outgoing\npackets which leads to a connectivity breakage and a leakage of the\nuninitialized stack data to passive network observers.\n\nFIPS impact: no\nThe FIPS modules in 4.0, 3.6, 3.5, 3.4, and 3.0 are not affected by this CVE as\nthe affected protocol is not implemented in the FIPS module.",
-                "severity": "MEDIUM",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "3.5.7-10rfubu+rf.0",
-                        "fixed": "3.5.9-11rfubu+rf.2",
-                        "identifier": "rf"
-                    },
-                    {
-                        "introduced": "3.5.9-11rfubu+rf.99",
-                        "fixed": "3.5.9-11rfubu+rf.199",
-                        "identifier": "rf"
-                    },
-                    {
-                        "introduced": "0:3.5.5-1ubuntu3",
-                        "identifier": "ubuntu"
                     }
                 ]
             },
@@ -2753,6 +2690,67 @@
                     {
                         "introduced": "0:3.5.0-10rfubu+rf.0",
                         "fixed": "0:3.5.6-10rfubu+rf.0",
+                        "identifier": "rf"
+                    }
+                ]
+            },
+            "CVE-2026-35190": {
+                "cve_id": "CVE-2026-35190",
+                "title": "Out-of-Bounds Read in TLS 1.3 Key-Share Processing with Suite B Certificate Flag",
+                "description": "Issue summary: A server configured with the Suite B certificate flag through\nSSL_CTX_set_cert_flags() and with TLS 1.3 enabled may read past the end of a\nfixed group list when it processes a ClientHello whose supported_groups and\nkey_share contain no Suite B group.\n\nImpact summary: A remote client can send a ClientHello that makes the server\nread past the end of a static array. The values read are never returned to the\nclient, so no memory is disclosed; on builds with sanitizers or hardened\nallocators the read may crash the process, causing Denial of Service.\n\nCWE: CWE-125: Out-of-bounds Read\n\nDescription: When the Suite B certificate flag is set, OpenSSL restricts the\naccepted groups to P-256 and P-384 by substituting a fixed two-element list\nfor the configured group list. The tuple machinery used for key-share\nselection was not updated for this substitution: tls1_get_group_tuples() still\nreturns the configured tuples, which by default describe eight groups. The\nserver-side walk in tls_parse_ctos_key_share() then advances through the\ntwo-element list using those tuple counts without checking the cumulative\noffset against the number of groups present.\n\nOnly applications that call SSL_CTX_set_cert_flags() with\nSSL_CERT_FLAG_SUITEB_128_LOS and leave TLS 1.3 enabled are affected. The\nopenssl s_server -suiteB_128 option sets an X.509 verification parameter\ninstead, so the stock command line server is not vulnerable. Default\nconfigurations do not reach this code.\n\nA client that offers only groups outside the Suite B set, such as X25519,\nforces every tuple to be walked and the read to run past the array. The bytes\nread are compared against client group IDs and never sent back, so no memory\nis disclosed. On builds with address sanitizers or hardened allocators the\nread can abort the process; in ordinary release builds it reads a few bytes of\nadjacent constant data.\n\nFIPS impact: no\nThe affected code is outside the FIPS module boundary.",
+                "severity": "MEDIUM",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "3.5.7-10rfubu+rf.0",
+                        "fixed": "3.5.9-11rfubu+rf.3",
+                        "identifier": "rf"
+                    },
+                    {
+                        "introduced": "3.5.9-11rfubu+rf.99",
+                        "fixed": "3.5.9-11rfubu+rf.199",
+                        "identifier": "rf"
+                    }
+                ]
+            },
+            "CVE-2026-84785": {
+                "cve_id": "CVE-2026-84785",
+                "title": "Unbounded Out-of-Order Fragment Reassembly in QUIC Streams",
+                "description": "Issue summary: A QUIC peer that sends many small out-of-order STREAM fragments\nwhile withholding the first byte of the stream may cause OpenSSL to buffer\na large number of reassembly nodes occupying much larger memory than\nthe actual data sent.\n\nImpact summary: A remote peer can pin large amounts of memory on a server that\naccepts incoming QUIC streams, potentially exhausting memory and causing\nDenial of Service.\n\nCWE: CWE-770: Allocation of Resources Without Limits or Throttling\n\nDescription: QUIC receive flow control limits the highest byte offset a peer\nmay reach on a stream. It does not limit how many out-of-order fragments the\nreceiver buffers. OpenSSL allocates a reassembly node for each non-adjacent\nSTREAM fragment and never caps the count. A peer that opens a stream and sends\nmany one-byte fragments at increasing offsets, while withholding the first\nbyte, makes the receiver retain one node per fragment without delivering any\ndata.\n\nOnly applications that accept incoming streams are exposed. With the default\npolicy, which rejects peer-initiated streams, the stream is torn down before\nstate accumulates. Because the read side never advances past the missing\nprefix, the flow control window never slides and the nodes stay pinned for the\nlife of the connection.\n\nThe per-stream window bounds the highest offset, so the memory one stream can\npin is finite, but it can reach tens of megabytes and, across many streams and\nconnections, drive memory pressure and Denial of Service. The severity is\nlimited because the exhaustion is bounded by flow control and requires a\nnon-default configuration.\n\nFIPS impact: no\nThe affected code is outside the FIPS module boundary.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "3.5.7-10rfubu+rf.0",
+                        "fixed": "3.5.9-11rfubu+rf.6",
+                        "identifier": "rf"
+                    },
+                    {
+                        "introduced": "3.5.9-11rfubu+rf.99",
+                        "fixed": "3.5.9-11rfubu+rf.199",
+                        "identifier": "rf"
+                    },
+                    {
+                        "introduced": "0:3.5.5-1ubuntu4",
+                        "identifier": "ubuntu"
+                    }
+                ]
+            },
+            "CVE-2026-88822": {
+                "cve_id": "CVE-2026-88822",
+                "title": "QUIC Uses Uninitialized Stack Bytes During Automated Peer Detection",
+                "description": "Issue summary: QUIC, when performing automated peer detection, may allow\nuninitialized stack data to leak into the received address which is then used\nas the destination for outgoing packets.\n\nImpact summary: Applications using QUIC\u2019s automated peer detection mechanism\nmay receive an invalid address, leading to connection loss and disclosure of\nuninitialized stack data to an attacker observing the outgoing network traffic.\n\nCWE: CWE-457 (Use of Uninitialized Variable)\n\nDescription: The OpenSSL QUIC stack contains a feature in which, when using an\nalready connected socket, it will auto-detect the peer address during the SSL\nhandshake.  This feature uses the getpeername() function, passing a buffer of\nsufficient length to hold any supported address family, but passes a buffer\nlength that is only sized such that larger addresses, such as IPv6, cannot be\nretrieved. The getpeername() function however, still returns the full address\nlength, which is accepted as the valid input buffer length, leading to the\naddress buffer containing uninitialized stack data instead of the actual peer\naddress. The invalid peer address is then used as destination for the outgoing\npackets which leads to a connectivity breakage and a leakage of the\nuninitialized stack data to passive network observers.\n\nFIPS impact: no\nThe FIPS modules in 4.0, 3.6, 3.5, 3.4, and 3.0 are not affected by this CVE as\nthe affected protocol is not implemented in the FIPS module.",
+                "severity": "MEDIUM",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "3.5.7-10rfubu+rf.0",
+                        "fixed": "3.5.9-11rfubu+rf.2",
+                        "identifier": "rf"
+                    },
+                    {
+                        "introduced": "3.5.9-11rfubu+rf.99",
+                        "fixed": "3.5.9-11rfubu+rf.199",
                         "identifier": "rf"
                     }
                 ]
@@ -3785,21 +3783,27 @@
                 "title": "Issue summary: An application that passes additional authenticate ...",
                 "description": "Issue summary: An application that passes additional authenticated data to\nEVP_EncryptUpdate() or EVP_DecryptUpdate() after the plaintext when using\nAES-SIV may have that data excluded from authentication, while the call still\nreports success.\n\nImpact summary: Data an application intended to authenticate within a message\nis silently left unauthenticated. An attacker can forge the AAD in messages\nsent or received by such an application.\n\nCWE: CWE-345: Insufficient Verification of Data Authenticity\n\nDescription: AES-SIV in the default provider is an AEAD mode, and\nEVP_EncryptUpdate() and EVP_DecryptUpdate() are expected to fold every piece\nof additional authenticated data (AAD) into the S2V state before the tag is\ncomputed. When an application supplies AAD after the plaintext,\naes_siv_cipher() still hands it to ossl_siv128_aad(), but the tag has already\nbeen computed and that state is never read again. The call returns success and\nleaves nothing on the error queue.\n\nOnly applications that use AES-SIV through the default provider and pass AAD\nin that order are exposed. The usual sequence, setting the tag and supplying\nAAD before the ciphertext, is unaffected, and OpenSSL's own TLS, QUIC and CMS\nimplementations do not use AES-SIV this way. Other AEAD ciphers either reject\nlate AAD or authenticate it.\n\nA signer that supplies AAD after the plaintext produces a tag covering only\nthe AAD sent before it, so an attacker can drop the later AAD and the message\nstill verifies. The severity is Low because the flaw depends on an unusual\ncall order chosen by the application.\n\nFIPS impact: no\nThe AES-SIV algorithms are not FIPS validated.",
                 "severity": "MEDIUM",
-                "status": "open",
+                "status": "fixed",
                 "events": [
+                    {
+                        "introduced": "0:3.0.13-0ubuntu3",
+                        "fixed": "0:3.0.13-0ubuntu3.19~surge1",
+                        "identifier": "ubuntu"
+                    },
                     {
                         "introduced": "3.0.13-1rfubuntu3.1~rf.1",
                         "fixed": "0:3.5.0-10rfubu+rf.0",
                         "identifier": "rf"
                     },
                     {
+                        "introduced": "0:3.0.2-0ubuntu1",
+                        "fixed": "0:3.0.2-0ubuntu1.32~surge1",
+                        "identifier": "ubuntu"
+                    },
+                    {
                         "introduced": "3.5.7-10rfubu+rf.0",
                         "fixed": "3.5.9-11rfubu+rf.199",
                         "identifier": "rf"
-                    },
-                    {
-                        "introduced": "0:3.0.2-0ubuntu1",
-                        "identifier": "ubuntu"
                     }
                 ]
             },
@@ -4308,29 +4312,6 @@
                     },
                     {
                         "introduced": "0:3.5.5-1ubuntu4",
-                        "identifier": "ubuntu"
-                    }
-                ]
-            },
-            "CVE-2026-35190": {
-                "cve_id": "CVE-2026-35190",
-                "title": "Issue summary: A server configured with the Suite B certificate f ...",
-                "description": "Issue summary: A server configured with the Suite B certificate flag through\nSSL_CTX_set_cert_flags() and with TLS 1.3 enabled may read past the end of a\nfixed group list when it processes a ClientHello whose supported_groups and\nkey_share contain no Suite B group.\n\nImpact summary: A remote client can send a ClientHello that makes the server\nread past the end of a static array. The values read are never returned to the\nclient, so no memory is disclosed; on builds with sanitizers or hardened\nallocators the read may crash the process, causing Denial of Service.\n\nCWE: CWE-125: Out-of-bounds Read\n\nDescription: When the Suite B certificate flag is set, OpenSSL restricts the\naccepted groups to P-256 and P-384 by substituting a fixed two-element list\nfor the configured group list. The tuple machinery used for key-share\nselection was not updated for this substitution: tls1_get_group_tuples() still\nreturns the configured tuples, which by default describe eight groups. The\nserver-side walk in tls_parse_ctos_key_share() then advances through the\ntwo-element list using those tuple counts without checking the cumulative\noffset against the number of groups present.\n\nOnly applications that call SSL_CTX_set_cert_flags() with\nSSL_CERT_FLAG_SUITEB_128_LOS and leave TLS 1.3 enabled are affected. The\nopenssl s_server -suiteB_128 option sets an X.509 verification parameter\ninstead, so the stock command line server is not vulnerable. Default\nconfigurations do not reach this code.\n\nA client that offers only groups outside the Suite B set, such as X25519,\nforces every tuple to be walked and the read to run past the array. The bytes\nread are compared against client group IDs and never sent back, so no memory\nis disclosed. On builds with address sanitizers or hardened allocators the\nread can abort the process; in ordinary release builds it reads a few bytes of\nadjacent constant data.\n\nFIPS impact: no\nThe affected code is outside the FIPS module boundary.",
-                "severity": "MEDIUM",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "3.5.7-10rfubu+rf.0",
-                        "fixed": "3.5.9-11rfubu+rf.3",
-                        "identifier": "rf"
-                    },
-                    {
-                        "introduced": "3.5.9-11rfubu+rf.99",
-                        "fixed": "3.5.9-11rfubu+rf.199",
-                        "identifier": "rf"
-                    },
-                    {
-                        "introduced": "0:3.5.5-1ubuntu3",
                         "identifier": "ubuntu"
                     }
                 ]
@@ -5277,29 +5258,6 @@
                     }
                 ]
             },
-            "CVE-2026-84785": {
-                "cve_id": "CVE-2026-84785",
-                "title": "Issue summary: A QUIC peer that sends many small out-of-order STR ...",
-                "description": "Issue summary: A QUIC peer that sends many small out-of-order STREAM fragments\nwhile withholding the first byte of the stream may cause OpenSSL to buffer\na large number of reassembly nodes occupying much larger memory than\nthe actual data sent.\n\nImpact summary: A remote peer can pin large amounts of memory on a server that\naccepts incoming QUIC streams, potentially exhausting memory and causing\nDenial of Service.\n\nCWE: CWE-770: Allocation of Resources Without Limits or Throttling\n\nDescription: QUIC receive flow control limits the highest byte offset a peer\nmay reach on a stream. It does not limit how many out-of-order fragments the\nreceiver buffers. OpenSSL allocates a reassembly node for each non-adjacent\nSTREAM fragment and never caps the count. A peer that opens a stream and sends\nmany one-byte fragments at increasing offsets, while withholding the first\nbyte, makes the receiver retain one node per fragment without delivering any\ndata.\n\nOnly applications that accept incoming streams are exposed. With the default\npolicy, which rejects peer-initiated streams, the stream is torn down before\nstate accumulates. Because the read side never advances past the missing\nprefix, the flow control window never slides and the nodes stay pinned for the\nlife of the connection.\n\nThe per-stream window bounds the highest offset, so the memory one stream can\npin is finite, but it can reach tens of megabytes and, across many streams and\nconnections, drive memory pressure and Denial of Service. The severity is\nlimited because the exhaustion is bounded by flow control and requires a\nnon-default configuration.\n\nFIPS impact: no\nThe affected code is outside the FIPS module boundary.",
-                "severity": "MEDIUM",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "3.5.7-10rfubu+rf.0",
-                        "fixed": "3.5.9-11rfubu+rf.6",
-                        "identifier": "rf"
-                    },
-                    {
-                        "introduced": "3.5.9-11rfubu+rf.99",
-                        "fixed": "3.5.9-11rfubu+rf.199",
-                        "identifier": "rf"
-                    },
-                    {
-                        "introduced": "0:3.5.5-1ubuntu3",
-                        "identifier": "ubuntu"
-                    }
-                ]
-            },
             "CVE-2026-84786": {
                 "cve_id": "CVE-2026-84786",
                 "title": "Issue summary: A DANE-enabled TLS client may crash by dereferenci ...",
@@ -5336,29 +5294,6 @@
                         "introduced": "3.5.9-11rfubu+rf.99",
                         "fixed": "3.5.9-11rfubu+rf.199",
                         "identifier": "rf"
-                    }
-                ]
-            },
-            "CVE-2026-88822": {
-                "cve_id": "CVE-2026-88822",
-                "title": "Issue summary: QUIC, when performing automated peer detection, ma ...",
-                "description": "Issue summary: QUIC, when performing automated peer detection, may allow\nuninitialized stack data to leak into the received address which is then used\nas the destination for outgoing packets.\n\nImpact summary: Applications using QUIC's automated peer detection mechanism\nmay receive an invalid address, leading to connection loss and disclosure of\nuninitialized stack data to an attacker observing the outgoing network traffic.\n\nCWE: CWE-457 (Use of Uninitialized Variable)\n\nDescription: The OpenSSL QUIC stack contains a feature in which, when using an\nalready connected socket, it will auto-detect the peer address during the SSL\nhandshake.  This feature uses the getpeername() function, passing a buffer of\nsufficient length to hold any supported address family, but passes a buffer\nlength that is only sized such that larger addresses, such as IPv6, cannot be\nretrieved. The getpeername() function however, still returns the full address\nlength, which is accepted as the valid input buffer length, leading to the\naddress buffer containing uninitialized stack data instead of the actual peer\naddress. The invalid peer address is then used as destination for the outgoing\npackets which leads to a connectivity breakage and a leakage of the\nuninitialized stack data to passive network observers.\n\nFIPS impact: no\nThe FIPS modules in 4.0, 3.6, 3.5, 3.4, and 3.0 are not affected by this CVE as\nthe affected protocol is not implemented in the FIPS module.",
-                "severity": "MEDIUM",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "3.5.7-10rfubu+rf.0",
-                        "fixed": "3.5.9-11rfubu+rf.2",
-                        "identifier": "rf"
-                    },
-                    {
-                        "introduced": "3.5.9-11rfubu+rf.99",
-                        "fixed": "3.5.9-11rfubu+rf.199",
-                        "identifier": "rf"
-                    },
-                    {
-                        "introduced": "0:3.5.5-1ubuntu3",
-                        "identifier": "ubuntu"
                     }
                 ]
             },
@@ -5593,6 +5528,67 @@
                     {
                         "introduced": "0:3.5.0-10rfubu+rf.0",
                         "fixed": "0:3.5.6-10rfubu+rf.0",
+                        "identifier": "rf"
+                    }
+                ]
+            },
+            "CVE-2026-35190": {
+                "cve_id": "CVE-2026-35190",
+                "title": "Out-of-Bounds Read in TLS 1.3 Key-Share Processing with Suite B Certificate Flag",
+                "description": "Issue summary: A server configured with the Suite B certificate flag through\nSSL_CTX_set_cert_flags() and with TLS 1.3 enabled may read past the end of a\nfixed group list when it processes a ClientHello whose supported_groups and\nkey_share contain no Suite B group.\n\nImpact summary: A remote client can send a ClientHello that makes the server\nread past the end of a static array. The values read are never returned to the\nclient, so no memory is disclosed; on builds with sanitizers or hardened\nallocators the read may crash the process, causing Denial of Service.\n\nCWE: CWE-125: Out-of-bounds Read\n\nDescription: When the Suite B certificate flag is set, OpenSSL restricts the\naccepted groups to P-256 and P-384 by substituting a fixed two-element list\nfor the configured group list. The tuple machinery used for key-share\nselection was not updated for this substitution: tls1_get_group_tuples() still\nreturns the configured tuples, which by default describe eight groups. The\nserver-side walk in tls_parse_ctos_key_share() then advances through the\ntwo-element list using those tuple counts without checking the cumulative\noffset against the number of groups present.\n\nOnly applications that call SSL_CTX_set_cert_flags() with\nSSL_CERT_FLAG_SUITEB_128_LOS and leave TLS 1.3 enabled are affected. The\nopenssl s_server -suiteB_128 option sets an X.509 verification parameter\ninstead, so the stock command line server is not vulnerable. Default\nconfigurations do not reach this code.\n\nA client that offers only groups outside the Suite B set, such as X25519,\nforces every tuple to be walked and the read to run past the array. The bytes\nread are compared against client group IDs and never sent back, so no memory\nis disclosed. On builds with address sanitizers or hardened allocators the\nread can abort the process; in ordinary release builds it reads a few bytes of\nadjacent constant data.\n\nFIPS impact: no\nThe affected code is outside the FIPS module boundary.",
+                "severity": "MEDIUM",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "3.5.7-10rfubu+rf.0",
+                        "fixed": "3.5.9-11rfubu+rf.3",
+                        "identifier": "rf"
+                    },
+                    {
+                        "introduced": "3.5.9-11rfubu+rf.99",
+                        "fixed": "3.5.9-11rfubu+rf.199",
+                        "identifier": "rf"
+                    }
+                ]
+            },
+            "CVE-2026-84785": {
+                "cve_id": "CVE-2026-84785",
+                "title": "Unbounded Out-of-Order Fragment Reassembly in QUIC Streams",
+                "description": "Issue summary: A QUIC peer that sends many small out-of-order STREAM fragments\nwhile withholding the first byte of the stream may cause OpenSSL to buffer\na large number of reassembly nodes occupying much larger memory than\nthe actual data sent.\n\nImpact summary: A remote peer can pin large amounts of memory on a server that\naccepts incoming QUIC streams, potentially exhausting memory and causing\nDenial of Service.\n\nCWE: CWE-770: Allocation of Resources Without Limits or Throttling\n\nDescription: QUIC receive flow control limits the highest byte offset a peer\nmay reach on a stream. It does not limit how many out-of-order fragments the\nreceiver buffers. OpenSSL allocates a reassembly node for each non-adjacent\nSTREAM fragment and never caps the count. A peer that opens a stream and sends\nmany one-byte fragments at increasing offsets, while withholding the first\nbyte, makes the receiver retain one node per fragment without delivering any\ndata.\n\nOnly applications that accept incoming streams are exposed. With the default\npolicy, which rejects peer-initiated streams, the stream is torn down before\nstate accumulates. Because the read side never advances past the missing\nprefix, the flow control window never slides and the nodes stay pinned for the\nlife of the connection.\n\nThe per-stream window bounds the highest offset, so the memory one stream can\npin is finite, but it can reach tens of megabytes and, across many streams and\nconnections, drive memory pressure and Denial of Service. The severity is\nlimited because the exhaustion is bounded by flow control and requires a\nnon-default configuration.\n\nFIPS impact: no\nThe affected code is outside the FIPS module boundary.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "3.5.7-10rfubu+rf.0",
+                        "fixed": "3.5.9-11rfubu+rf.6",
+                        "identifier": "rf"
+                    },
+                    {
+                        "introduced": "3.5.9-11rfubu+rf.99",
+                        "fixed": "3.5.9-11rfubu+rf.199",
+                        "identifier": "rf"
+                    },
+                    {
+                        "introduced": "0:3.5.5-1ubuntu4",
+                        "identifier": "ubuntu"
+                    }
+                ]
+            },
+            "CVE-2026-88822": {
+                "cve_id": "CVE-2026-88822",
+                "title": "QUIC Uses Uninitialized Stack Bytes During Automated Peer Detection",
+                "description": "Issue summary: QUIC, when performing automated peer detection, may allow\nuninitialized stack data to leak into the received address which is then used\nas the destination for outgoing packets.\n\nImpact summary: Applications using QUIC\u2019s automated peer detection mechanism\nmay receive an invalid address, leading to connection loss and disclosure of\nuninitialized stack data to an attacker observing the outgoing network traffic.\n\nCWE: CWE-457 (Use of Uninitialized Variable)\n\nDescription: The OpenSSL QUIC stack contains a feature in which, when using an\nalready connected socket, it will auto-detect the peer address during the SSL\nhandshake.  This feature uses the getpeername() function, passing a buffer of\nsufficient length to hold any supported address family, but passes a buffer\nlength that is only sized such that larger addresses, such as IPv6, cannot be\nretrieved. The getpeername() function however, still returns the full address\nlength, which is accepted as the valid input buffer length, leading to the\naddress buffer containing uninitialized stack data instead of the actual peer\naddress. The invalid peer address is then used as destination for the outgoing\npackets which leads to a connectivity breakage and a leakage of the\nuninitialized stack data to passive network observers.\n\nFIPS impact: no\nThe FIPS modules in 4.0, 3.6, 3.5, 3.4, and 3.0 are not affected by this CVE as\nthe affected protocol is not implemented in the FIPS module.",
+                "severity": "MEDIUM",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "3.5.7-10rfubu+rf.0",
+                        "fixed": "3.5.9-11rfubu+rf.2",
+                        "identifier": "rf"
+                    },
+                    {
+                        "introduced": "3.5.9-11rfubu+rf.99",
+                        "fixed": "3.5.9-11rfubu+rf.199",
                         "identifier": "rf"
                     }
                 ]
@@ -6625,21 +6621,27 @@
                 "title": "Issue summary: An application that passes additional authenticate ...",
                 "description": "Issue summary: An application that passes additional authenticated data to\nEVP_EncryptUpdate() or EVP_DecryptUpdate() after the plaintext when using\nAES-SIV may have that data excluded from authentication, while the call still\nreports success.\n\nImpact summary: Data an application intended to authenticate within a message\nis silently left unauthenticated. An attacker can forge the AAD in messages\nsent or received by such an application.\n\nCWE: CWE-345: Insufficient Verification of Data Authenticity\n\nDescription: AES-SIV in the default provider is an AEAD mode, and\nEVP_EncryptUpdate() and EVP_DecryptUpdate() are expected to fold every piece\nof additional authenticated data (AAD) into the S2V state before the tag is\ncomputed. When an application supplies AAD after the plaintext,\naes_siv_cipher() still hands it to ossl_siv128_aad(), but the tag has already\nbeen computed and that state is never read again. The call returns success and\nleaves nothing on the error queue.\n\nOnly applications that use AES-SIV through the default provider and pass AAD\nin that order are exposed. The usual sequence, setting the tag and supplying\nAAD before the ciphertext, is unaffected, and OpenSSL's own TLS, QUIC and CMS\nimplementations do not use AES-SIV this way. Other AEAD ciphers either reject\nlate AAD or authenticate it.\n\nA signer that supplies AAD after the plaintext produces a tag covering only\nthe AAD sent before it, so an attacker can drop the later AAD and the message\nstill verifies. The severity is Low because the flaw depends on an unusual\ncall order chosen by the application.\n\nFIPS impact: no\nThe AES-SIV algorithms are not FIPS validated.",
                 "severity": "MEDIUM",
-                "status": "open",
+                "status": "fixed",
                 "events": [
+                    {
+                        "introduced": "0:3.0.13-0ubuntu3",
+                        "fixed": "0:3.0.13-0ubuntu3.19~surge1",
+                        "identifier": "ubuntu"
+                    },
                     {
                         "introduced": "3.0.13-1rfubuntu3.1~rf.1",
                         "fixed": "0:3.5.0-10rfubu+rf.0",
                         "identifier": "rf"
                     },
                     {
+                        "introduced": "0:3.0.2-0ubuntu1",
+                        "fixed": "0:3.0.2-0ubuntu1.32~surge1",
+                        "identifier": "ubuntu"
+                    },
+                    {
                         "introduced": "3.5.7-10rfubu+rf.0",
                         "fixed": "3.5.9-11rfubu+rf.199",
                         "identifier": "rf"
-                    },
-                    {
-                        "introduced": "0:3.0.2-0ubuntu1",
-                        "identifier": "ubuntu"
                     }
                 ]
             },
@@ -7148,29 +7150,6 @@
                     },
                     {
                         "introduced": "0:3.5.5-1ubuntu4",
-                        "identifier": "ubuntu"
-                    }
-                ]
-            },
-            "CVE-2026-35190": {
-                "cve_id": "CVE-2026-35190",
-                "title": "Issue summary: A server configured with the Suite B certificate f ...",
-                "description": "Issue summary: A server configured with the Suite B certificate flag through\nSSL_CTX_set_cert_flags() and with TLS 1.3 enabled may read past the end of a\nfixed group list when it processes a ClientHello whose supported_groups and\nkey_share contain no Suite B group.\n\nImpact summary: A remote client can send a ClientHello that makes the server\nread past the end of a static array. The values read are never returned to the\nclient, so no memory is disclosed; on builds with sanitizers or hardened\nallocators the read may crash the process, causing Denial of Service.\n\nCWE: CWE-125: Out-of-bounds Read\n\nDescription: When the Suite B certificate flag is set, OpenSSL restricts the\naccepted groups to P-256 and P-384 by substituting a fixed two-element list\nfor the configured group list. The tuple machinery used for key-share\nselection was not updated for this substitution: tls1_get_group_tuples() still\nreturns the configured tuples, which by default describe eight groups. The\nserver-side walk in tls_parse_ctos_key_share() then advances through the\ntwo-element list using those tuple counts without checking the cumulative\noffset against the number of groups present.\n\nOnly applications that call SSL_CTX_set_cert_flags() with\nSSL_CERT_FLAG_SUITEB_128_LOS and leave TLS 1.3 enabled are affected. The\nopenssl s_server -suiteB_128 option sets an X.509 verification parameter\ninstead, so the stock command line server is not vulnerable. Default\nconfigurations do not reach this code.\n\nA client that offers only groups outside the Suite B set, such as X25519,\nforces every tuple to be walked and the read to run past the array. The bytes\nread are compared against client group IDs and never sent back, so no memory\nis disclosed. On builds with address sanitizers or hardened allocators the\nread can abort the process; in ordinary release builds it reads a few bytes of\nadjacent constant data.\n\nFIPS impact: no\nThe affected code is outside the FIPS module boundary.",
-                "severity": "MEDIUM",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "3.5.7-10rfubu+rf.0",
-                        "fixed": "3.5.9-11rfubu+rf.3",
-                        "identifier": "rf"
-                    },
-                    {
-                        "introduced": "3.5.9-11rfubu+rf.99",
-                        "fixed": "3.5.9-11rfubu+rf.199",
-                        "identifier": "rf"
-                    },
-                    {
-                        "introduced": "0:3.5.5-1ubuntu3",
                         "identifier": "ubuntu"
                     }
                 ]
@@ -8117,29 +8096,6 @@
                     }
                 ]
             },
-            "CVE-2026-84785": {
-                "cve_id": "CVE-2026-84785",
-                "title": "Issue summary: A QUIC peer that sends many small out-of-order STR ...",
-                "description": "Issue summary: A QUIC peer that sends many small out-of-order STREAM fragments\nwhile withholding the first byte of the stream may cause OpenSSL to buffer\na large number of reassembly nodes occupying much larger memory than\nthe actual data sent.\n\nImpact summary: A remote peer can pin large amounts of memory on a server that\naccepts incoming QUIC streams, potentially exhausting memory and causing\nDenial of Service.\n\nCWE: CWE-770: Allocation of Resources Without Limits or Throttling\n\nDescription: QUIC receive flow control limits the highest byte offset a peer\nmay reach on a stream. It does not limit how many out-of-order fragments the\nreceiver buffers. OpenSSL allocates a reassembly node for each non-adjacent\nSTREAM fragment and never caps the count. A peer that opens a stream and sends\nmany one-byte fragments at increasing offsets, while withholding the first\nbyte, makes the receiver retain one node per fragment without delivering any\ndata.\n\nOnly applications that accept incoming streams are exposed. With the default\npolicy, which rejects peer-initiated streams, the stream is torn down before\nstate accumulates. Because the read side never advances past the missing\nprefix, the flow control window never slides and the nodes stay pinned for the\nlife of the connection.\n\nThe per-stream window bounds the highest offset, so the memory one stream can\npin is finite, but it can reach tens of megabytes and, across many streams and\nconnections, drive memory pressure and Denial of Service. The severity is\nlimited because the exhaustion is bounded by flow control and requires a\nnon-default configuration.\n\nFIPS impact: no\nThe affected code is outside the FIPS module boundary.",
-                "severity": "MEDIUM",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "3.5.7-10rfubu+rf.0",
-                        "fixed": "3.5.9-11rfubu+rf.6",
-                        "identifier": "rf"
-                    },
-                    {
-                        "introduced": "3.5.9-11rfubu+rf.99",
-                        "fixed": "3.5.9-11rfubu+rf.199",
-                        "identifier": "rf"
-                    },
-                    {
-                        "introduced": "0:3.5.5-1ubuntu3",
-                        "identifier": "ubuntu"
-                    }
-                ]
-            },
             "CVE-2026-84786": {
                 "cve_id": "CVE-2026-84786",
                 "title": "Issue summary: A DANE-enabled TLS client may crash by dereferenci ...",
@@ -8176,29 +8132,6 @@
                         "introduced": "3.5.9-11rfubu+rf.99",
                         "fixed": "3.5.9-11rfubu+rf.199",
                         "identifier": "rf"
-                    }
-                ]
-            },
-            "CVE-2026-88822": {
-                "cve_id": "CVE-2026-88822",
-                "title": "Issue summary: QUIC, when performing automated peer detection, ma ...",
-                "description": "Issue summary: QUIC, when performing automated peer detection, may allow\nuninitialized stack data to leak into the received address which is then used\nas the destination for outgoing packets.\n\nImpact summary: Applications using QUIC's automated peer detection mechanism\nmay receive an invalid address, leading to connection loss and disclosure of\nuninitialized stack data to an attacker observing the outgoing network traffic.\n\nCWE: CWE-457 (Use of Uninitialized Variable)\n\nDescription: The OpenSSL QUIC stack contains a feature in which, when using an\nalready connected socket, it will auto-detect the peer address during the SSL\nhandshake.  This feature uses the getpeername() function, passing a buffer of\nsufficient length to hold any supported address family, but passes a buffer\nlength that is only sized such that larger addresses, such as IPv6, cannot be\nretrieved. The getpeername() function however, still returns the full address\nlength, which is accepted as the valid input buffer length, leading to the\naddress buffer containing uninitialized stack data instead of the actual peer\naddress. The invalid peer address is then used as destination for the outgoing\npackets which leads to a connectivity breakage and a leakage of the\nuninitialized stack data to passive network observers.\n\nFIPS impact: no\nThe FIPS modules in 4.0, 3.6, 3.5, 3.4, and 3.0 are not affected by this CVE as\nthe affected protocol is not implemented in the FIPS module.",
-                "severity": "MEDIUM",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "3.5.7-10rfubu+rf.0",
-                        "fixed": "3.5.9-11rfubu+rf.2",
-                        "identifier": "rf"
-                    },
-                    {
-                        "introduced": "3.5.9-11rfubu+rf.99",
-                        "fixed": "3.5.9-11rfubu+rf.199",
-                        "identifier": "rf"
-                    },
-                    {
-                        "introduced": "0:3.5.5-1ubuntu3",
-                        "identifier": "ubuntu"
                     }
                 ]
             },
@@ -8433,6 +8366,67 @@
                     {
                         "introduced": "0:3.5.0-10rfubu+rf.0",
                         "fixed": "0:3.5.6-10rfubu+rf.0",
+                        "identifier": "rf"
+                    }
+                ]
+            },
+            "CVE-2026-35190": {
+                "cve_id": "CVE-2026-35190",
+                "title": "Out-of-Bounds Read in TLS 1.3 Key-Share Processing with Suite B Certificate Flag",
+                "description": "Issue summary: A server configured with the Suite B certificate flag through\nSSL_CTX_set_cert_flags() and with TLS 1.3 enabled may read past the end of a\nfixed group list when it processes a ClientHello whose supported_groups and\nkey_share contain no Suite B group.\n\nImpact summary: A remote client can send a ClientHello that makes the server\nread past the end of a static array. The values read are never returned to the\nclient, so no memory is disclosed; on builds with sanitizers or hardened\nallocators the read may crash the process, causing Denial of Service.\n\nCWE: CWE-125: Out-of-bounds Read\n\nDescription: When the Suite B certificate flag is set, OpenSSL restricts the\naccepted groups to P-256 and P-384 by substituting a fixed two-element list\nfor the configured group list. The tuple machinery used for key-share\nselection was not updated for this substitution: tls1_get_group_tuples() still\nreturns the configured tuples, which by default describe eight groups. The\nserver-side walk in tls_parse_ctos_key_share() then advances through the\ntwo-element list using those tuple counts without checking the cumulative\noffset against the number of groups present.\n\nOnly applications that call SSL_CTX_set_cert_flags() with\nSSL_CERT_FLAG_SUITEB_128_LOS and leave TLS 1.3 enabled are affected. The\nopenssl s_server -suiteB_128 option sets an X.509 verification parameter\ninstead, so the stock command line server is not vulnerable. Default\nconfigurations do not reach this code.\n\nA client that offers only groups outside the Suite B set, such as X25519,\nforces every tuple to be walked and the read to run past the array. The bytes\nread are compared against client group IDs and never sent back, so no memory\nis disclosed. On builds with address sanitizers or hardened allocators the\nread can abort the process; in ordinary release builds it reads a few bytes of\nadjacent constant data.\n\nFIPS impact: no\nThe affected code is outside the FIPS module boundary.",
+                "severity": "MEDIUM",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "3.5.7-10rfubu+rf.0",
+                        "fixed": "3.5.9-11rfubu+rf.3",
+                        "identifier": "rf"
+                    },
+                    {
+                        "introduced": "3.5.9-11rfubu+rf.99",
+                        "fixed": "3.5.9-11rfubu+rf.199",
+                        "identifier": "rf"
+                    }
+                ]
+            },
+            "CVE-2026-84785": {
+                "cve_id": "CVE-2026-84785",
+                "title": "Unbounded Out-of-Order Fragment Reassembly in QUIC Streams",
+                "description": "Issue summary: A QUIC peer that sends many small out-of-order STREAM fragments\nwhile withholding the first byte of the stream may cause OpenSSL to buffer\na large number of reassembly nodes occupying much larger memory than\nthe actual data sent.\n\nImpact summary: A remote peer can pin large amounts of memory on a server that\naccepts incoming QUIC streams, potentially exhausting memory and causing\nDenial of Service.\n\nCWE: CWE-770: Allocation of Resources Without Limits or Throttling\n\nDescription: QUIC receive flow control limits the highest byte offset a peer\nmay reach on a stream. It does not limit how many out-of-order fragments the\nreceiver buffers. OpenSSL allocates a reassembly node for each non-adjacent\nSTREAM fragment and never caps the count. A peer that opens a stream and sends\nmany one-byte fragments at increasing offsets, while withholding the first\nbyte, makes the receiver retain one node per fragment without delivering any\ndata.\n\nOnly applications that accept incoming streams are exposed. With the default\npolicy, which rejects peer-initiated streams, the stream is torn down before\nstate accumulates. Because the read side never advances past the missing\nprefix, the flow control window never slides and the nodes stay pinned for the\nlife of the connection.\n\nThe per-stream window bounds the highest offset, so the memory one stream can\npin is finite, but it can reach tens of megabytes and, across many streams and\nconnections, drive memory pressure and Denial of Service. The severity is\nlimited because the exhaustion is bounded by flow control and requires a\nnon-default configuration.\n\nFIPS impact: no\nThe affected code is outside the FIPS module boundary.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "3.5.7-10rfubu+rf.0",
+                        "fixed": "3.5.9-11rfubu+rf.6",
+                        "identifier": "rf"
+                    },
+                    {
+                        "introduced": "3.5.9-11rfubu+rf.99",
+                        "fixed": "3.5.9-11rfubu+rf.199",
+                        "identifier": "rf"
+                    },
+                    {
+                        "introduced": "0:3.5.5-1ubuntu4",
+                        "identifier": "ubuntu"
+                    }
+                ]
+            },
+            "CVE-2026-88822": {
+                "cve_id": "CVE-2026-88822",
+                "title": "QUIC Uses Uninitialized Stack Bytes During Automated Peer Detection",
+                "description": "Issue summary: QUIC, when performing automated peer detection, may allow\nuninitialized stack data to leak into the received address which is then used\nas the destination for outgoing packets.\n\nImpact summary: Applications using QUIC\u2019s automated peer detection mechanism\nmay receive an invalid address, leading to connection loss and disclosure of\nuninitialized stack data to an attacker observing the outgoing network traffic.\n\nCWE: CWE-457 (Use of Uninitialized Variable)\n\nDescription: The OpenSSL QUIC stack contains a feature in which, when using an\nalready connected socket, it will auto-detect the peer address during the SSL\nhandshake.  This feature uses the getpeername() function, passing a buffer of\nsufficient length to hold any supported address family, but passes a buffer\nlength that is only sized such that larger addresses, such as IPv6, cannot be\nretrieved. The getpeername() function however, still returns the full address\nlength, which is accepted as the valid input buffer length, leading to the\naddress buffer containing uninitialized stack data instead of the actual peer\naddress. The invalid peer address is then used as destination for the outgoing\npackets which leads to a connectivity breakage and a leakage of the\nuninitialized stack data to passive network observers.\n\nFIPS impact: no\nThe FIPS modules in 4.0, 3.6, 3.5, 3.4, and 3.0 are not affected by this CVE as\nthe affected protocol is not implemented in the FIPS module.",
+                "severity": "MEDIUM",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "3.5.7-10rfubu+rf.0",
+                        "fixed": "3.5.9-11rfubu+rf.2",
+                        "identifier": "rf"
+                    },
+                    {
+                        "introduced": "3.5.9-11rfubu+rf.99",
+                        "fixed": "3.5.9-11rfubu+rf.199",
                         "identifier": "rf"
                     }
                 ]
@@ -9465,21 +9459,27 @@
                 "title": "Issue summary: An application that passes additional authenticate ...",
                 "description": "Issue summary: An application that passes additional authenticated data to\nEVP_EncryptUpdate() or EVP_DecryptUpdate() after the plaintext when using\nAES-SIV may have that data excluded from authentication, while the call still\nreports success.\n\nImpact summary: Data an application intended to authenticate within a message\nis silently left unauthenticated. An attacker can forge the AAD in messages\nsent or received by such an application.\n\nCWE: CWE-345: Insufficient Verification of Data Authenticity\n\nDescription: AES-SIV in the default provider is an AEAD mode, and\nEVP_EncryptUpdate() and EVP_DecryptUpdate() are expected to fold every piece\nof additional authenticated data (AAD) into the S2V state before the tag is\ncomputed. When an application supplies AAD after the plaintext,\naes_siv_cipher() still hands it to ossl_siv128_aad(), but the tag has already\nbeen computed and that state is never read again. The call returns success and\nleaves nothing on the error queue.\n\nOnly applications that use AES-SIV through the default provider and pass AAD\nin that order are exposed. The usual sequence, setting the tag and supplying\nAAD before the ciphertext, is unaffected, and OpenSSL's own TLS, QUIC and CMS\nimplementations do not use AES-SIV this way. Other AEAD ciphers either reject\nlate AAD or authenticate it.\n\nA signer that supplies AAD after the plaintext produces a tag covering only\nthe AAD sent before it, so an attacker can drop the later AAD and the message\nstill verifies. The severity is Low because the flaw depends on an unusual\ncall order chosen by the application.\n\nFIPS impact: no\nThe AES-SIV algorithms are not FIPS validated.",
                 "severity": "MEDIUM",
-                "status": "open",
+                "status": "fixed",
                 "events": [
+                    {
+                        "introduced": "0:3.0.13-0ubuntu3",
+                        "fixed": "0:3.0.13-0ubuntu3.19~surge1",
+                        "identifier": "ubuntu"
+                    },
                     {
                         "introduced": "3.0.13-1rfubuntu3.1~rf.1",
                         "fixed": "0:3.5.0-10rfubu+rf.0",
                         "identifier": "rf"
                     },
                     {
+                        "introduced": "0:3.0.2-0ubuntu1",
+                        "fixed": "0:3.0.2-0ubuntu1.32~surge1",
+                        "identifier": "ubuntu"
+                    },
+                    {
                         "introduced": "3.5.7-10rfubu+rf.0",
                         "fixed": "3.5.9-11rfubu+rf.199",
                         "identifier": "rf"
-                    },
-                    {
-                        "introduced": "0:3.0.2-0ubuntu1",
-                        "identifier": "ubuntu"
                     }
                 ]
             },
@@ -9988,29 +9988,6 @@
                     },
                     {
                         "introduced": "0:3.5.5-1ubuntu4",
-                        "identifier": "ubuntu"
-                    }
-                ]
-            },
-            "CVE-2026-35190": {
-                "cve_id": "CVE-2026-35190",
-                "title": "Issue summary: A server configured with the Suite B certificate f ...",
-                "description": "Issue summary: A server configured with the Suite B certificate flag through\nSSL_CTX_set_cert_flags() and with TLS 1.3 enabled may read past the end of a\nfixed group list when it processes a ClientHello whose supported_groups and\nkey_share contain no Suite B group.\n\nImpact summary: A remote client can send a ClientHello that makes the server\nread past the end of a static array. The values read are never returned to the\nclient, so no memory is disclosed; on builds with sanitizers or hardened\nallocators the read may crash the process, causing Denial of Service.\n\nCWE: CWE-125: Out-of-bounds Read\n\nDescription: When the Suite B certificate flag is set, OpenSSL restricts the\naccepted groups to P-256 and P-384 by substituting a fixed two-element list\nfor the configured group list. The tuple machinery used for key-share\nselection was not updated for this substitution: tls1_get_group_tuples() still\nreturns the configured tuples, which by default describe eight groups. The\nserver-side walk in tls_parse_ctos_key_share() then advances through the\ntwo-element list using those tuple counts without checking the cumulative\noffset against the number of groups present.\n\nOnly applications that call SSL_CTX_set_cert_flags() with\nSSL_CERT_FLAG_SUITEB_128_LOS and leave TLS 1.3 enabled are affected. The\nopenssl s_server -suiteB_128 option sets an X.509 verification parameter\ninstead, so the stock command line server is not vulnerable. Default\nconfigurations do not reach this code.\n\nA client that offers only groups outside the Suite B set, such as X25519,\nforces every tuple to be walked and the read to run past the array. The bytes\nread are compared against client group IDs and never sent back, so no memory\nis disclosed. On builds with address sanitizers or hardened allocators the\nread can abort the process; in ordinary release builds it reads a few bytes of\nadjacent constant data.\n\nFIPS impact: no\nThe affected code is outside the FIPS module boundary.",
-                "severity": "MEDIUM",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "3.5.7-10rfubu+rf.0",
-                        "fixed": "3.5.9-11rfubu+rf.3",
-                        "identifier": "rf"
-                    },
-                    {
-                        "introduced": "3.5.9-11rfubu+rf.99",
-                        "fixed": "3.5.9-11rfubu+rf.199",
-                        "identifier": "rf"
-                    },
-                    {
-                        "introduced": "0:3.5.5-1ubuntu3",
                         "identifier": "ubuntu"
                     }
                 ]
@@ -10957,29 +10934,6 @@
                     }
                 ]
             },
-            "CVE-2026-84785": {
-                "cve_id": "CVE-2026-84785",
-                "title": "Issue summary: A QUIC peer that sends many small out-of-order STR ...",
-                "description": "Issue summary: A QUIC peer that sends many small out-of-order STREAM fragments\nwhile withholding the first byte of the stream may cause OpenSSL to buffer\na large number of reassembly nodes occupying much larger memory than\nthe actual data sent.\n\nImpact summary: A remote peer can pin large amounts of memory on a server that\naccepts incoming QUIC streams, potentially exhausting memory and causing\nDenial of Service.\n\nCWE: CWE-770: Allocation of Resources Without Limits or Throttling\n\nDescription: QUIC receive flow control limits the highest byte offset a peer\nmay reach on a stream. It does not limit how many out-of-order fragments the\nreceiver buffers. OpenSSL allocates a reassembly node for each non-adjacent\nSTREAM fragment and never caps the count. A peer that opens a stream and sends\nmany one-byte fragments at increasing offsets, while withholding the first\nbyte, makes the receiver retain one node per fragment without delivering any\ndata.\n\nOnly applications that accept incoming streams are exposed. With the default\npolicy, which rejects peer-initiated streams, the stream is torn down before\nstate accumulates. Because the read side never advances past the missing\nprefix, the flow control window never slides and the nodes stay pinned for the\nlife of the connection.\n\nThe per-stream window bounds the highest offset, so the memory one stream can\npin is finite, but it can reach tens of megabytes and, across many streams and\nconnections, drive memory pressure and Denial of Service. The severity is\nlimited because the exhaustion is bounded by flow control and requires a\nnon-default configuration.\n\nFIPS impact: no\nThe affected code is outside the FIPS module boundary.",
-                "severity": "MEDIUM",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "3.5.7-10rfubu+rf.0",
-                        "fixed": "3.5.9-11rfubu+rf.6",
-                        "identifier": "rf"
-                    },
-                    {
-                        "introduced": "3.5.9-11rfubu+rf.99",
-                        "fixed": "3.5.9-11rfubu+rf.199",
-                        "identifier": "rf"
-                    },
-                    {
-                        "introduced": "0:3.5.5-1ubuntu3",
-                        "identifier": "ubuntu"
-                    }
-                ]
-            },
             "CVE-2026-84786": {
                 "cve_id": "CVE-2026-84786",
                 "title": "Issue summary: A DANE-enabled TLS client may crash by dereferenci ...",
@@ -11016,29 +10970,6 @@
                         "introduced": "3.5.9-11rfubu+rf.99",
                         "fixed": "3.5.9-11rfubu+rf.199",
                         "identifier": "rf"
-                    }
-                ]
-            },
-            "CVE-2026-88822": {
-                "cve_id": "CVE-2026-88822",
-                "title": "Issue summary: QUIC, when performing automated peer detection, ma ...",
-                "description": "Issue summary: QUIC, when performing automated peer detection, may allow\nuninitialized stack data to leak into the received address which is then used\nas the destination for outgoing packets.\n\nImpact summary: Applications using QUIC's automated peer detection mechanism\nmay receive an invalid address, leading to connection loss and disclosure of\nuninitialized stack data to an attacker observing the outgoing network traffic.\n\nCWE: CWE-457 (Use of Uninitialized Variable)\n\nDescription: The OpenSSL QUIC stack contains a feature in which, when using an\nalready connected socket, it will auto-detect the peer address during the SSL\nhandshake.  This feature uses the getpeername() function, passing a buffer of\nsufficient length to hold any supported address family, but passes a buffer\nlength that is only sized such that larger addresses, such as IPv6, cannot be\nretrieved. The getpeername() function however, still returns the full address\nlength, which is accepted as the valid input buffer length, leading to the\naddress buffer containing uninitialized stack data instead of the actual peer\naddress. The invalid peer address is then used as destination for the outgoing\npackets which leads to a connectivity breakage and a leakage of the\nuninitialized stack data to passive network observers.\n\nFIPS impact: no\nThe FIPS modules in 4.0, 3.6, 3.5, 3.4, and 3.0 are not affected by this CVE as\nthe affected protocol is not implemented in the FIPS module.",
-                "severity": "MEDIUM",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "3.5.7-10rfubu+rf.0",
-                        "fixed": "3.5.9-11rfubu+rf.2",
-                        "identifier": "rf"
-                    },
-                    {
-                        "introduced": "3.5.9-11rfubu+rf.99",
-                        "fixed": "3.5.9-11rfubu+rf.199",
-                        "identifier": "rf"
-                    },
-                    {
-                        "introduced": "0:3.5.5-1ubuntu3",
-                        "identifier": "ubuntu"
                     }
                 ]
             },
@@ -11273,6 +11204,67 @@
                     {
                         "introduced": "0:3.5.0-10rfubu+rf.0",
                         "fixed": "0:3.5.6-10rfubu+rf.0",
+                        "identifier": "rf"
+                    }
+                ]
+            },
+            "CVE-2026-35190": {
+                "cve_id": "CVE-2026-35190",
+                "title": "Out-of-Bounds Read in TLS 1.3 Key-Share Processing with Suite B Certificate Flag",
+                "description": "Issue summary: A server configured with the Suite B certificate flag through\nSSL_CTX_set_cert_flags() and with TLS 1.3 enabled may read past the end of a\nfixed group list when it processes a ClientHello whose supported_groups and\nkey_share contain no Suite B group.\n\nImpact summary: A remote client can send a ClientHello that makes the server\nread past the end of a static array. The values read are never returned to the\nclient, so no memory is disclosed; on builds with sanitizers or hardened\nallocators the read may crash the process, causing Denial of Service.\n\nCWE: CWE-125: Out-of-bounds Read\n\nDescription: When the Suite B certificate flag is set, OpenSSL restricts the\naccepted groups to P-256 and P-384 by substituting a fixed two-element list\nfor the configured group list. The tuple machinery used for key-share\nselection was not updated for this substitution: tls1_get_group_tuples() still\nreturns the configured tuples, which by default describe eight groups. The\nserver-side walk in tls_parse_ctos_key_share() then advances through the\ntwo-element list using those tuple counts without checking the cumulative\noffset against the number of groups present.\n\nOnly applications that call SSL_CTX_set_cert_flags() with\nSSL_CERT_FLAG_SUITEB_128_LOS and leave TLS 1.3 enabled are affected. The\nopenssl s_server -suiteB_128 option sets an X.509 verification parameter\ninstead, so the stock command line server is not vulnerable. Default\nconfigurations do not reach this code.\n\nA client that offers only groups outside the Suite B set, such as X25519,\nforces every tuple to be walked and the read to run past the array. The bytes\nread are compared against client group IDs and never sent back, so no memory\nis disclosed. On builds with address sanitizers or hardened allocators the\nread can abort the process; in ordinary release builds it reads a few bytes of\nadjacent constant data.\n\nFIPS impact: no\nThe affected code is outside the FIPS module boundary.",
+                "severity": "MEDIUM",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "3.5.7-10rfubu+rf.0",
+                        "fixed": "3.5.9-11rfubu+rf.3",
+                        "identifier": "rf"
+                    },
+                    {
+                        "introduced": "3.5.9-11rfubu+rf.99",
+                        "fixed": "3.5.9-11rfubu+rf.199",
+                        "identifier": "rf"
+                    }
+                ]
+            },
+            "CVE-2026-84785": {
+                "cve_id": "CVE-2026-84785",
+                "title": "Unbounded Out-of-Order Fragment Reassembly in QUIC Streams",
+                "description": "Issue summary: A QUIC peer that sends many small out-of-order STREAM fragments\nwhile withholding the first byte of the stream may cause OpenSSL to buffer\na large number of reassembly nodes occupying much larger memory than\nthe actual data sent.\n\nImpact summary: A remote peer can pin large amounts of memory on a server that\naccepts incoming QUIC streams, potentially exhausting memory and causing\nDenial of Service.\n\nCWE: CWE-770: Allocation of Resources Without Limits or Throttling\n\nDescription: QUIC receive flow control limits the highest byte offset a peer\nmay reach on a stream. It does not limit how many out-of-order fragments the\nreceiver buffers. OpenSSL allocates a reassembly node for each non-adjacent\nSTREAM fragment and never caps the count. A peer that opens a stream and sends\nmany one-byte fragments at increasing offsets, while withholding the first\nbyte, makes the receiver retain one node per fragment without delivering any\ndata.\n\nOnly applications that accept incoming streams are exposed. With the default\npolicy, which rejects peer-initiated streams, the stream is torn down before\nstate accumulates. Because the read side never advances past the missing\nprefix, the flow control window never slides and the nodes stay pinned for the\nlife of the connection.\n\nThe per-stream window bounds the highest offset, so the memory one stream can\npin is finite, but it can reach tens of megabytes and, across many streams and\nconnections, drive memory pressure and Denial of Service. The severity is\nlimited because the exhaustion is bounded by flow control and requires a\nnon-default configuration.\n\nFIPS impact: no\nThe affected code is outside the FIPS module boundary.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "3.5.7-10rfubu+rf.0",
+                        "fixed": "3.5.9-11rfubu+rf.6",
+                        "identifier": "rf"
+                    },
+                    {
+                        "introduced": "3.5.9-11rfubu+rf.99",
+                        "fixed": "3.5.9-11rfubu+rf.199",
+                        "identifier": "rf"
+                    },
+                    {
+                        "introduced": "0:3.5.5-1ubuntu4",
+                        "identifier": "ubuntu"
+                    }
+                ]
+            },
+            "CVE-2026-88822": {
+                "cve_id": "CVE-2026-88822",
+                "title": "QUIC Uses Uninitialized Stack Bytes During Automated Peer Detection",
+                "description": "Issue summary: QUIC, when performing automated peer detection, may allow\nuninitialized stack data to leak into the received address which is then used\nas the destination for outgoing packets.\n\nImpact summary: Applications using QUIC\u2019s automated peer detection mechanism\nmay receive an invalid address, leading to connection loss and disclosure of\nuninitialized stack data to an attacker observing the outgoing network traffic.\n\nCWE: CWE-457 (Use of Uninitialized Variable)\n\nDescription: The OpenSSL QUIC stack contains a feature in which, when using an\nalready connected socket, it will auto-detect the peer address during the SSL\nhandshake.  This feature uses the getpeername() function, passing a buffer of\nsufficient length to hold any supported address family, but passes a buffer\nlength that is only sized such that larger addresses, such as IPv6, cannot be\nretrieved. The getpeername() function however, still returns the full address\nlength, which is accepted as the valid input buffer length, leading to the\naddress buffer containing uninitialized stack data instead of the actual peer\naddress. The invalid peer address is then used as destination for the outgoing\npackets which leads to a connectivity breakage and a leakage of the\nuninitialized stack data to passive network observers.\n\nFIPS impact: no\nThe FIPS modules in 4.0, 3.6, 3.5, 3.4, and 3.0 are not affected by this CVE as\nthe affected protocol is not implemented in the FIPS module.",
+                "severity": "MEDIUM",
+                "status": "fixed",
+                "events": [
+                    {
+                        "introduced": "3.5.7-10rfubu+rf.0",
+                        "fixed": "3.5.9-11rfubu+rf.2",
+                        "identifier": "rf"
+                    },
+                    {
+                        "introduced": "3.5.9-11rfubu+rf.99",
+                        "fixed": "3.5.9-11rfubu+rf.199",
                         "identifier": "rf"
                     }
                 ]
