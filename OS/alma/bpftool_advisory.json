@@ -72668,6 +72668,510 @@
                     "https://git.kernel.org/stable/c/6f3f5f3c9bdc0c32369428d19c6e1bc0abbb1d4b"
                 ]
             },
+            "CVE-2026-146243": {
+                "cve_id": "CVE-2026-146243",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nlsm: don't call d_path() when current->fs is NULL\n\nWhen the last reference to a file is put from exit_task_work(), the task\nhas already run exit_fs(), so current->fs is NULL.\n\nsyzbot reported:\n\nCall trace:\n get_fs_root_rcu fs/d_path.c:244 [inline]\n d_path+0x224/0x4dc fs/d_path.c:287\n audit_log_d_path+0xdc/0x19c kernel/audit.c:2221\n audit_log_lsm_data+0xe0/0x12d0 security/lsm_audit.c:199\n dump_common_audit_data security/lsm_audit.c:421 [inline]\n...\n security_file_open+0xec/0x258 security/security.c:2739\n do_dentry_open+0x2a8/0xfbc fs/open.c:973\n vfs_open+0x44/0x2dc fs/open.c:1101\n dentry_open+0x74/0xc0 fs/open.c:1124\n...\n security_file_release+0x84/0x148 security/security.c:2424\n __fput+0x2c4/0x74c fs/file_table.c:506\n ____fput+0x20/0x30 fs/file_table.c:541\n task_work_run+0x1cc/0x25c kernel/task_work.c:233\n exit_task_work include/linux/task_work.h:40 [inline]\n do_exit+0x58c/0x1a74 kernel/exit.c:986\n\nd_path() renders a path relative to current->fs->root.  After exit_fs()\nthere is no such root, and no substitute root is meaningful: the\nrecord's pid/comm describe a task that can no longer name the file, and\nthe file may have been opened by a different task entirely.  Falling\nback to another root would produce a well-formed but misleading path,\nso report the field as path=?\n\nHandle this in audit_log_lsm_data(), where the meaning of the field is\nknown, for LSM_AUDIT_DATA_PATH (Smack file_open), LSM_AUDIT_DATA_FILE\n(SELinux file_open), LSM_AUDIT_DATA_IOCTL_OP and the AF_UNIX path in\nLSM_AUDIT_DATA_NET.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146243",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146243",
+                    "https://git.kernel.org/stable/c/09efa50d5cb257cf02ce5383cf422613627fba80"
+                ]
+            },
+            "CVE-2026-146244": {
+                "cve_id": "CVE-2026-146244",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nkprobes: Cool optprobe when dequeuing from optimizing_list\n\nOn x86, setup_detour_execution() redirects INT3 hits to op->optinsn.insn\nas soon as KPROBE_FLAG_OPTIMIZED is set in optimize_kprobe(), before\narch_optimize_kprobes() patches the jump. A task can therefore be\npreempted inside op->optinsn.insn while the probe is still on\noptimizing_list.\n\nHowever, unoptimize_kprobe() dequeues an optprobe from optimizing_list\ndirectly with list_del_init(&op->list). If the last child kprobe is then\nunregistered, kprobe_disarmed() becomes true and\n__unregister_kprobe_bottom() can free op->optinsn.insn after only\nsynchronize_rcu(), causing a use-after-free when the preempted task\nresumes.\n\nMove the probe to cur->cooling_list instead so it waits for a Tasks RCU\ngrace period, and promote already-unused cooling_list entries to\nfreeing_list in optprobe_dispatch_generation() to reclaim them in a\nsingle grace period.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146244",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146244",
+                    "https://git.kernel.org/stable/c/49bb2f84fec026377a55b3df19b992082ab541a8"
+                ]
+            },
+            "CVE-2026-146247": {
+                "cve_id": "CVE-2026-146247",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nthermal: sysfs: take the zone lock in the tzp attribute handlers\n\nThe thermal zone parameter (tz->tzp) sysfs attributes - sustainable_power,\nk_po, k_pu, k_i, k_d, integral_cutoff, slope and offset - dereference\ntz->tzp without holding the zone lock:\n\n\tif (!tz->tzp)\n\t\treturn -EIO;\n\t...\n\ttz->tzp->name = value;\n\nFor a zone registered without thermal zone parameters (tzp == NULL at\nregistration - the thermal testing zones, ACPI thermal and every driver\nusing thermal_zone_device_register_with_trips(..., NULL, ...)),\npower_allocator_bind() allocates tz->tzp and power_allocator_unbind()\nfrees it and sets it back to NULL, both under the zone lock:\n\n\ttz->tzp = kzalloc(sizeof(*tz->tzp), GFP_KERNEL);\n\t...\n\tparams->allocated_tzp = true;\n\t/* unbind */\n\tif (params->allocated_tzp) {\n\t\tkfree(tz->tzp);\n\t\ttz->tzp = NULL;\n\t}\n\nbind/unbind run from policy_store() -> thermal_zone_device_set_policy()\nunder the zone lock when the governor is switched to or away from\npower_allocator.  The tzp attribute handlers take no lock, so a read or\nwrite of one of these files racing a governor switch dereferences a\nfreed tz->tzp or a NULL pointer.  The read side (0644) is reachable by\nan unprivileged user.\n\nKASAN, one test thermal zone, one loop switching the policy between\npower_allocator and step_wise and one loop writing k_pu, panics in\nseconds:\n\n  BUG: KASAN: slab-use-after-free in k_pu_store+0xd7/0x130\n  Write of size 4 at addr ffff8880064e5c94 by task init\n   k_pu_store+0xd7/0x130\n   dev_attr_store+0x46/0x70\n   sysfs_kf_write+0xed/0x110\n   kernfs_fop_write_iter+0x29f/0x380\n   vfs_write+0x5df/0x950\n   ksys_write+0xfd/0x1e0\n  Allocated by task:\n   power_allocator_bind+0x51a/0x600\n   thermal_set_governor+0x86/0x170\n   thermal_zone_device_set_policy+0x58/0xb0\n  Freed by task:\n   power_allocator_unbind+0xad/0xd0\n   thermal_set_governor+0x57/0x170\n   thermal_zone_device_set_policy+0x58/0xb0\n\nTake the zone lock in the tzp attribute handlers, as mode_show() and\nweight_store() already do (\"Don't race with governors using the\n'weight' value\").  The governor already reads these fields under the\nzone lock, so this also serialises the PID constant updates against a\nrunning power_allocator.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146247",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146247",
+                    "https://git.kernel.org/stable/c/52424a7805a05286743a5e9cb2dfe6548480b4af"
+                ]
+            },
+            "CVE-2026-146248": {
+                "cve_id": "CVE-2026-146248",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/i915/gem: Count mapped pages in a folio\n\nBefore addition of commit 029ae067431a\n(\"drm/i915: Fix potential overflow of shmem scatterlist length\")\nand after folios were introduced complete folios were always\nallocated, possibly overloading the scatterlist capacity which\nwas never truly limited to PAGE_SIZE when requested via\nmax_segment. The above commit addressed scatterlist overloading,\nbut unintentionally disabled PAGE_SIZE as a valid max_segment\nvalue and failed to take care of remaining pages from folios\nabove max_segment boundary.\nThis created a state, where multitude of scatterlists were used\nfor the same folio, but never counting enough of its pages to\njump to the next folio.\n\nFurthermore, current do-while loop goes over the same folio\nmultiple times, increasing the refcount each time, and breaks\nget/put symmetry: many shmem_read_folio_gfp() gets and only one\nput in i915_gem_object_put_pages_shmem() per folio.\n\nTrack how many pages have already been counted in a folio and\nuse that number as an offset on consecutive allocations from the\nsame folio to ensure it is fully covered before reading next\nfolio.\n\n(cherry picked from commit 6cf5245f39e72ec5ef7c494c448b66fb7fcf9ec1)",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146248",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146248",
+                    "https://git.kernel.org/stable/c/30a4416d49b0e0f37e92e05dad150d3b5d079f32"
+                ]
+            },
+            "CVE-2026-146249": {
+                "cve_id": "CVE-2026-146249",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/amdgpu: switch vm->tlb_seq to dma_fence_chain handling v4\n\nThe vm->tlb_seq handling for per VMID based TLB invalidation was always\nrather fragile and relied on grabbing the dma_fence spinlock to make sure\nthat callbacks executed in the right order. Otherwise it could happen that\ndifferent callbacks raced with each other (e.g. callback 1 starting\nworker while callback 2 incremented the sequence which is read by\nworker).\n\nAlan now pointed out that even this doesn't work correctly because\ndifferent PTDE/PTE updates might use different locks and their signaling\nis not necessarily in the same order and on the same GPU.\n\nDitch the whole approach and drop the callback, instead use a\ndma_fence_chain to track all PDE/PTE updates and just iterate over them\nto get the last completed one when asked. Also make sure that PDE updates\nuse the same path as PTE updates for consistency.\n\nThis not only fixes rare GPU page faults in the kernel queues but also\npotentially issues with the user queues should a PDE update make a TLB\ninvalidation necessary.\n\nv2: also handle the case where the chain head is already signaled as\n    pointed out by Alan.\nv3: keep stub fence and add NULL pointer check for CPU update\nv4: fix memory leak in amdgpu_vm_update_pdes and improve GC.\n\n(cherry picked from commit d4ff70871a0040681ae577f1a617d54a18cd152c)",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146249",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146249",
+                    "https://git.kernel.org/stable/c/512bf5c2e57d4b4a139fdc3ab055e069630ac897"
+                ]
+            },
+            "CVE-2026-146253": {
+                "cve_id": "CVE-2026-146253",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nudp: only quit inuse scan early on identical SO_REUSEPORT sockets\n\nCommit df560056d960 (\"udp: inuse checks can quit early for reuseport\")\noptimized udp_lib_lport_inuse() and udp_lib_lport_inuse2() to return 0\nimmediately upon encountering the first same-UID SO_REUSEPORT socket\nthat matches under wildcard conflict rules.\n\nHowever, a socket that matches under wildcard rules (or shares only a\nrelaxed subset of bind attributes) does not guarantee that the remaining\nsockets in hslot->head or hslot2->head are conflict-free for the new\nsocket. Because IPv4 UDP sockets prepend to the head of the hash chain,\nan unprivileged local user can bind a non-conflicting SO_REUSEPORT\nsocket (e.g., 127.0.0.2:PORT) ahead of another user's exclusive\n127.0.0.1:PORT UDP listener, then bind 0.0.0.0:PORT (returning early on\n127.0.0.2:PORT without reaching the exclusive listener), and finally\nbind 127.0.0.1:PORT at the head of hslot2->head to intercept cross-UID\nUDP datagrams.\n\nOnly take the O(1) early exit when sk and sk2 share the exact same\nconflict domain (sk_family, ipv6_only_sock(), sk_bound_dev_if,\nsk_reuse, and exact receive address via inet_rcv_saddr_equal() with\nmatch_wildcard=false), and continue scanning the hash chain otherwise.\nThis preserves O(1) bind scaling for identical SO_REUSEPORT groups while\npreventing cross-UID conflict checks from being skipped.\n\nThis issue was discovered with an AI-assisted code review tool (ARTIST)\nand reproduced in QEMU/KVM on an unmodified v7.4-rc3 kernel without\nkernel modifications or error injection; a standalone reproducer is\navailable on request. This revised exact-match fastpath patch was\ncompile-tested with -Werror and checked with checkpatch.pl --strict; it\nhas not yet been runtime-tested against the reproducer or kernel\nselftests.",
+                "severity": "HIGH",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146253",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146253",
+                    "https://git.kernel.org/stable/c/4c12ee54adde78eb77e4ba0e91c2736df3cee6cf"
+                ]
+            },
+            "CVE-2026-146259": {
+                "cve_id": "CVE-2026-146259",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nsmb: smbdirect: don't post a partial PDU after a send error\n\nAll fragments of a PDU are built into the same smbdirect_send_batch\nby smbdirect_connection_send_single_iter(). If building a fragment\nfailed, e.g. because a credit wait was interrupted by a fatal signal\nor a DMA mapping failed, smbdirect_connection_send_iter() and the\nsmbd_send() of the client still flushed the batch with is_last=true.\n\nThat posts the fragments built so far, the last of them with a\nremaining_data_length that is never satisfied, fragments may also\nhave been posted already by a flush with is_last=false. The peer\nthen appends the next PDU to the incomplete one: cifs reconnects\nasynchronously, ksmbd keeps the connection and its next response\ncontinues the truncated one.\n\nAdd smbdirect_connection_send_batch_abort() and use it instead of\nthe final flush after an error: if nothing of the PDU was built yet,\nit only gives back the batch credit, otherwise it frees the messages\nnot posted yet and tears down the connection, as the peer can no\nlonger get a consistent stream.\n\nsmbdirect_connection_send_wait_zero_pending() now also waits for all\nposted messages if the connection is broken, before it returned as\nsoon as the status changed, which happens right away in\nsmbdirect_connection_send_batch_abort(), while the device could still\nread the pages of the caller for fragments posted by a flush with\nis_last=false. They complete with IB_WC_WR_FLUSH_ERR once the teardown\nmoved the QP to the error state.\n\nsmbdirect_connection_send_single_iter() gives back the batch credit\nitself on its error paths, without waking up the waiters, so\nsmbdirect_connection_send_batch_abort() doesn't see it, that is fixed\nby \"smb: smbdirect: wake up the credit waiters after a failed send\".",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146259",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146259",
+                    "https://git.kernel.org/stable/c/7d285192e0ddab9a0b6b9818e24690aa83dc7c40"
+                ]
+            },
+            "CVE-2026-146270": {
+                "cve_id": "CVE-2026-146270",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nsmb: client: use clear_and_wake_up_bit() for the inode flag bits\n\ncifs_done_oplock_break() clears CIFS_INODE_PENDING_OPLOCK_BREAK with\nclear_bit() and then calls wake_up_bit(). clear_bit() does not return a\nvalue and is unordered, and wake_up_bit() checks for waiters with a\nlockless waitqueue_active(). The comment on wake_up_bit() requires a full\nbarrier after the bit is cleared and before wake_up_bit() is called; the\ncomment on waitqueue_active() explains why: without it, the\nwaitqueue_active() load can be satisfied before the cleared bit is\nvisible. The waiter, wait_on_bit() in cifs_get_writer(), adds itself to\nthe wait queue, sets its task state (a full barrier) and then tests the\nbit. The waker can therefore see an empty wait queue while the waiter\nstill sees the bit set, and the wakeup is lost. The writer then sleeps in\nTASK_KILLABLE, with no timeout, until it gets a fatal signal or until\nanother oplock break completes on the inode.\n\ncifs_get_writer() and cifs_put_writer() clear and wake\nCIFS_INODE_PENDING_WRITERS in the same way, for the wait_on_bit() in\ncifs_oplock_break(). Holding writers_lock does not help there, because\nthe waiter does not take it.\n\nUse clear_and_wake_up_bit(), which is clear_bit_unlock(), then\nsmp_mb__after_atomic(), then wake_up_bit(). This also makes the clear a\nrelease operation, which pairs with the acquire semantics of a\nsuccessful wait_on_bit().\n\nA 2024 RFC series converted these three sites in \"[PATCH 9/9] Use\nclear_and_wake_up_bit() where appropriate.\" (link below), but that patch\nwas dropped from later versions of the series; this completes the change\nfrom that RFC that was not merged.\n\nThe outcome is allowed by the Linux kernel memory model for a litmus test\nderived from the code, and by the AArch64 and PPC models for a litmus\ntest of the same pattern. The fix was checked with herd7 on these litmus\ntests with the barrier added (LKMM, AArch64, PPC models: forbidden).\n\nThe problem was found, and this patch prepared, with the help of a\nformal analysis tool we are developing that uses AI assistance; I have\nreviewed the analysis and the patch.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146270",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146270",
+                    "https://git.kernel.org/stable/c/112632dac76cc1a7030b24c95b221e701667a07a"
+                ]
+            },
+            "CVE-2026-146271": {
+                "cve_id": "CVE-2026-146271",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nsmb: client: use a counter for the nonce of encrypted messages\n\nThe nonce of an encrypted message must not be used for any other\nencrypted message within the session (MS-SMB2 3.1.4.3).\nfill_transform_hdr() filled it with random bytes, which only makes a\ncollision unlikely: with 11 random bytes for AES-CCM and 12 for AES-GCM\nthe probability of a collision after n messages is about n^2 / 2^89 or\nn^2 / 2^97. But with AES-CCM and AES-GCM a reused nonce reveals the XOR\nof the two plaintexts and, for AES-GCM, the authentication key, which\nallows forging messages.\n\nLike Samba, use a 64-bit counter of the session for the first 8 bytes\nof the nonce, followed by random bits chosen when the session is\nallocated, 32 bits for AES-GCM and 24 bits for AES-CCM. This makes the\nnonce unique for the session, also\nwhen several channels encrypt in parallel, see smb3_new_enc_nonce().\n\nfill_transform_hdr() now fails if the session isn't found, like\ncrypt_message() does when it looks up the encryption key.",
+                "severity": "HIGH",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146271",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146271",
+                    "https://git.kernel.org/stable/c/00f21240b7d35885ecc74437232e56523e04ad3f"
+                ]
+            },
+            "CVE-2026-146272": {
+                "cve_id": "CVE-2026-146272",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nsmb: client: fix shift of SID authority[0] in sid_to_key_str()\n\nsid_to_key_str() builds the description of the cifs.idmap key from a\nSID. The identifier authority is a 48-bit big-endian number held in six\nbytes, and the function assembles it by shifting authority[5]..[1] by 0,\n8, 16, 24 and 32 bits. authority[0] is then shifted by 48 instead of 40,\nwhich leaves bits 40-47 empty and puts the top byte in bits 48-55.\n\nA SID whose first authority byte is not zero is therefore converted to\nthe wrong string, and the idmap upcall is asked to map a SID other than\nthe one the server sent.\n\nThe value can also need 14 hex digits, while SID_STRING_BASE_SIZE\nreserves room for \"-0x\" plus 12. With a revision of two or three digits\nthe string no longer fits and sprintf() writes one or two bytes past\nthe size requested from kmalloc().\n\nShift authority[0] by 40 so that the authority is the 48-bit value the\ncomment and the buffer size expect.\n\nFound by a static analysis tool.",
+                "severity": "HIGH",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146272",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146272",
+                    "https://git.kernel.org/stable/c/0c7b34cadb37e51f1790908096b6eccb5355cfbd"
+                ]
+            },
+            "CVE-2026-146275": {
+                "cve_id": "CVE-2026-146275",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nsmb: compress: fix LZ77 match length on big-endian\n\nlz77_match_len() XORs two 64-bit words read with get_unaligned() and\ntakes count_trailing_zeros(diff) >> 3 as the number of equal leading\nbytes. That is only right when the words are read little-endian. On a\nbig-endian machine the lowest bits hold the last byte of the word, so\nthe result counts equal bytes from the wrong end and can be longer or\nshorter than the real match.\n\nA longer result makes the compressor emit a match that is not in the\ndata. A shorter one is worse. smb_lz77_compress() only checks that the\nfirst four bytes match, so when one of bytes 4-7 differs,\nlz77_match_len() can return 0, 1 or 2, and lz77_encode_match() computes\nlen - 3, which wraps. A length of 0 leaves @srcp where it is, the next\nlookup finds that same position, and the rest of the input is encoded\nas one match at distance 0. A length of 1 or 2 is encoded in 9 or 10\nbytes while the input advances by 1 or 2 bytes. The main loop does not\ncheck @dstp against the end of the buffer, because\nsmb_lz77_compressed_alloc_size() is meant to cover the worst case, so\ninput that hits this often writes far past the buffer.\n\nksmbd compresses READ responses, SMB2 header included, for any client\nthat negotiates LZ77 and sets SMB2_READFLAG_REQUEST_COMPRESSED. On a\nbig-endian server the header alone usually produces such a match, and\nthe response does not decompress to the file data. Most of the header\nfields involved are copied from the request, so a user who can write a\nfile can choose them so that the compressor reaches the file data and\noverflows a kernel heap buffer. The SMB client compresses WRITE data\nwith the same code.\n\nRead the words little-endian. Little-endian builds are unchanged.",
+                "severity": "HIGH",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146275",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146275",
+                    "https://git.kernel.org/stable/c/1adebd887220015c3f32b5cdbe6f915370b8d0d8"
+                ]
+            },
+            "CVE-2026-146276": {
+                "cve_id": "CVE-2026-146276",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nselinux: check FILE__MAP when rechecking remapped backing files\n\nremap_file_pages() establishes a new mapping at a caller-chosen page\noffset, so it must pass the FILE__MAP check that mmap() performs.\nGive selinux_backing_file_recheck() a bool map argument:\nremap_file_pages() requires map on the user-visible file with the\ncaller's credentials, and on every saved layer and the lowest backing\nfile with the respective mounter's credentials. mprotect() keeps its\nexisting checks, where map is not required on any layer.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146276",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146276",
+                    "https://git.kernel.org/stable/c/1c8761d7cd8004646c585f2bfe639ee529a54652"
+                ]
+            },
+            "CVE-2026-146277": {
+                "cve_id": "CVE-2026-146277",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nselinux: fix uninit-value in selinux_socket_connect_helper()\n\nDuring fuzz testing, the following issue was discovered:\n\nBUG: KMSAN: uninit-value in netlbl_conn_setattr+0x3cc/0x5d0\n net/netlabel/netlabel_kapi.c:1144\n netlbl_conn_setattr+0x3cc/0x5d0 net/netlabel/netlabel_kapi.c:1144\n selinux_netlbl_socket_connect_helper security/selinux/netlabel.c:569\n selinux_netlbl_socket_connect_locked security/selinux/netlabel.c:597\n selinux_netlbl_socket_connect+0x23b/0x320 security/selinux/netlabel.c:615\n selinux_socket_connect+0xe8/0x140 security/selinux/hooks.c:5052\n security_socket_connect+0x83/0x130 security/security.c:4708\n __sys_connect_file net/socket.c:2049 [inline]\n __sys_connect+0x19f/0x270 net/socket.c:2066\n __x64_sys_connect+0x3e/0x50 net/socket.c:2072\n\nLocal variable address created at:\n __sys_connect+0x94/0x270 net/socket.c:2061\n\nselinux_socket_connect_helper() does not validate addrlen against\nsizeof(struct sockaddr_in) for UDP and RAW sockets, unlike TCP/SCTP.\nA short connect(2) with addrlen=2 causes netlbl_conn_setattr() to read\nuninitialized sin_addr from the kernel stack.\n\nAdd addrlen validation for AF_INET and AF_INET6 before the TCP/SCTP\nblock, folding in the existing AF_UNSPEC early return. Drop the\nnow-redundant checks from inside the TCP/SCTP block.\n\nFound by Linux Verification Center (linuxtesting.org) with Syzkaller.\n\n[PM: backtrace trim due to line length, drop bogus 'Fixes:' tag]",
+                "severity": "LOW",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146277",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146277",
+                    "https://git.kernel.org/stable/c/129d497e832e499a259e1384caf1cf882368f5f5"
+                ]
+            },
+            "CVE-2026-146278": {
+                "cve_id": "CVE-2026-146278",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nselinux: zero-initialize permission name array in masked av dump\n\nsecurity_dump_masked_av() declares an on-stack array\n\n\tchar *permission_names[SEL_VEC_MAX];\n\nand only fills the entries that correspond to permissions actually\ndefined for the target class (and its common) via hashtab_map() and\ndump_masked_av_helper().  It then walks the set bits of the masked\naccess vector and logs, for each bit, permission_names[index] or the\n\"????\" fallback when the slot is NULL.\n\nThe array is never initialized, so any set bit whose index has no\ndefined permission for the class reads an uninitialized stack pointer,\nwhich is then passed to audit_log_format(\"%s\").\n\nZero-initialize the array so undefined slots are NULL and are reported\nas \"????\", exactly as the existing fallback intends.  Rejecting such AV\nrules at load time is deliberately not done here: it would break\npolicies that older toolchains legitimately produced.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146278",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146278",
+                    "https://git.kernel.org/stable/c/0d924708164a52243f5a03533a65e44e86666bd2"
+                ]
+            },
+            "CVE-2026-146279": {
+                "cve_id": "CVE-2026-146279",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nselinux: restore the context string on -ESTALE retry\n\nsecurity_context_to_sid_core() retries the conversion when\nsidtab_context_to_sid() returns -ESTALE because a policy reload froze\nthe sidtab in the meantime.  The retry passes scontext2 to\nstring_to_context_struct() again, but that function mutates its input:\nit replaces the ':' separators with NUL bytes while parsing.  On the\nsecond pass the user field is followed by a NUL instead of a ':', so the\nparse fails with -EINVAL for any context, including a perfectly valid\none.\n\nWithout force this makes the caller see -EINVAL for a valid context.\nWith force the (pristine) saved copy gets stored as an uninterpreted,\nunmapped context, so a valid context is treated as unlabeled until the\nnext policy reload.\n\nRestore scontext2 from the caller's buffer before retrying, as\nservices_convert_context() already does for the same reason.  The\nbuffer was allocated by kmemdup_nul() with scontext_len + 1 bytes and\nthe parser never writes past the terminating NUL, so copying\nscontext_len bytes restores it exactly.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146279",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146279",
+                    "https://git.kernel.org/stable/c/18992343da2aa061667d6d977419b0522f4d4a7c"
+                ]
+            },
+            "CVE-2026-146280": {
+                "cve_id": "CVE-2026-146280",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nselinux: recheck backing files on remap_file_pages()\n\nremap_file_pages() re-runs the mmap permission check on the file that is\nalready installed in the VMA.  On a stacked filesystem that file is the\nbacking file, but the check is still the plain mmap_file hook: it checks\nthe backing inode with the caller's credentials instead of the mounter's,\nskips the intermediate backing layers, and can deny a valid remap with a\nspurious fd { use } check between the caller and the mounter domain.\n\nReuse the backing-file recheck that mprotect() performs: check the user\nfile with the caller's credentials, then every saved mounter and the\nlowest backing file with the mounter's credentials.  The helper is shared\nwith selinux_file_mprotect() so the two paths cannot drift apart again.\n\nWith an overlayfs mount and a policy that grants the user access to the\ntop-level file but no fd { use } to the mounter domain,\nremap_file_pages() fails with EACCES and logs the following denial, while\nit succeeds after this change:\n\n  avc:  denied  { use } for pid=123 comm=\"remap\"\n    scontext=...user_t tcontext=...mounter_t tclass=fd\n\nPolicies that deny the user file or a backing layer still deny the remap.",
+                "severity": "LOW",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146280",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146280",
+                    "https://git.kernel.org/stable/c/103dadeedd27a10c80104b68470aee25fdcbcfcb"
+                ]
+            },
+            "CVE-2026-146282": {
+                "cve_id": "CVE-2026-146282",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nselinux: prevent stale AVC insertions after policy changes\n\nA cache miss can compute a decision under the old policy and pass the\nlatest_notif check in avc_insert(), then be delayed until after a policy\nchange has flushed the AVC and updated latest_notif.  Inserting the old\ndecision at that point allows subsequent cache hits to keep using the\nold permissions, including permissions revoked by the new policy.\n\nKeep security_compute_av() and avc_insert() in one RCU read-side\ncritical section.  Both selinux_policy_commit() and security_set_bools()\npublish the new policy and wait for an RCU grace period before flushing\nthe AVC.  This ensures that insertions based on the old policy finish\nbefore the flush.  The sequence-number check alone cannot provide that\nguarantee, even when it takes the notification lock.\n\nThe insertion path uses nonblocking allocations and already runs under\nRCU when called from avc_has_extended_perms(), where the new read-side\ncritical section simply nests within the existing one.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146282",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146282",
+                    "https://git.kernel.org/stable/c/1579a8e2fb79531824f378b36fe48ebc551ff566"
+                ]
+            },
+            "CVE-2026-146283": {
+                "cve_id": "CVE-2026-146283",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nselinux: do not cache permissive grants after enabling enforcing mode\n\nIn permissive mode avc_denied() allows a denied access and records the\ngrant in the AVC node via avc_update_node(AVC_CALLBACK_GRANT).  Enabling\nenforcing mode relies on the subsequent avc_ss_reset() to flush such\ngrants.  The enforcing check and the node update are not atomic though:\n\n  CPU A (permissive check)     CPU B (setenforce 1)  CPU C (same access)\n  avc_denied()\n    enforcing_enabled() false\n                               enforcing_set(1)\n                               avc_flush()\n                                                     cache miss,\n                                                     avc_insert()\n    avc_update_node(GRANT)\n      finds the new node\n\nToggling enforcing mode does not change the policy seqno, so the node\ninserted by CPU C has the same seqno as the decision CPU A checked, and\nthe seqno check in avc_update_node() does not catch it.  The grant then\nstays cached in enforcing mode, and subsequent checks allow the access\nwithout a denial until the node is flushed or reclaimed.  The same\napplies to extended permission grants.\n\nRecheck the enforcing mode under the bucket lock before applying a\ngrant, unless the domain is permissive.  avc_flush() takes every bucket\nlock after enforcing_set(), so an update that takes the lock after the\nflush of its bucket observes enforcing mode, while any grant applied\nbefore is removed by the flush.  The current access is still allowed,\nas it was checked before the switch; only the grant is not cached.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146283",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146283",
+                    "https://git.kernel.org/stable/c/0d688f79f6753346ec04e2f2c5583e11a72f27d9"
+                ]
+            },
+            "CVE-2026-146284": {
+                "cve_id": "CVE-2026-146284",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nmptcp: wake up blocked senders when no sf left\n\nWhen an MPTCP socket moves to TCP_CLOSE because its last subflow is\nclosed, after the close timeout or not, sk_shutdown was not updated, and\nno error was set in most cases. A thread blocked in send() was then\nnever woken up for good.\n\nSet SEND_SHUTDOWN in these cases: no more data can be sent. The blocked\nsend() then returns EPIPE, as a send() called after the close timeout\nalready does. Reporting another error first, e.g. ETIMEDOUT as TCP does\nafter a timeout, would change the behaviour seen by the applications:\nthis is left for net-next.\n\nThis was reported on GitHub, with a reproducer: the only subflow dies by\nRTO, and send() was never woken up, while it returned ETIMEDOUT after a\nfew seconds with TCP. With this patch, send() returns EPIPE after the\nsubflow timeout (like TCP) and the close timeout (by default at 60\nseconds). This is also validated with new Packetdrill tests, with the\nclose timeout, and with a reset received in CLOSE_WAIT. Without this\npatch, send() stayed blocked in both cases:\n\n  close_timeout_blocked_send.pkt:24: runtime error: exiting while a blocking system call is in progress\n  close_wait_reset_blocked_send.pkt:25: runtime error: exiting while a blocking system call is in progress",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146284",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146284",
+                    "https://git.kernel.org/stable/c/275e48ea847114e82b7ec9d65ae2226c39131a6f"
+                ]
+            },
+            "CVE-2026-146288": {
+                "cve_id": "CVE-2026-146288",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nmptcp: count orphans as TCP does\n\nThe MPTCP sockets orphaned by close() were not counted in\ntcp_orphan_count, contrary to TCP: tcp_max_orphans did not limit them,\nand they were not visible in /proc/net/sockstat.\n\nThis is all the more needed since commit \"mptcp: keep an orphan while it\ncan send its data\": an orphan can then be kept longer than its close\ntimeout, e.g., as Sashiko noticed, by a peer acking the data at the TCP\nlevel only, without moving the DATA_ACK.\n\nCount them, and as TCP does, reset an orphan when there are too many\norphans, or when TCP uses too much memory: at close(), and when its\nclose timeout expires while it is kept to send its data. This is similar\nto what tcp_out_of_resources() does from the TCP timers, without the\nstricter limit for the stalled orphans. These resets are counted in\nTCPAbortOnMemory, not in a new MPTCP counter: the MPTCP orphans now\nshare the TCP orphan count and limits.\n\nThis has been found by a review agent, and validated with a script\nclosing 8 connections whose peer doesn't read, with tcp_max_orphans set\nto 4: the MPTCP orphans were all kept, without being counted, while\nother orphans were reset. Now, only 5 or 6 are kept, vs 4 or 5 with TCP,\nwhich also checks the limit from the timers of its orphans.",
+                "severity": "HIGH",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146288",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146288",
+                    "https://git.kernel.org/stable/c/268d209749faeaddd6dc8223a837d70f777ebe38"
+                ]
+            },
+            "CVE-2026-146289": {
+                "cve_id": "CVE-2026-146289",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nmptcp: limit an orphan probing a zero window\n\nSince the previous commit, an orphan with data to send is kept while\nthe peer acks something, at least the window probes: a peer keeping its\nwindow closed, e.g. not reading, could then keep the orphan forever.\n\nTCP limits this for its orphans: tcp_probe_timer() aborts them instead\nof probing again after the max interval. The subflows of an MPTCP orphan\nare not orphaned: they probe again then, and back off once more, up to\ntcp_retries2. So check if TCP would have aborted them, when the close\ntimeout expires. Same with data in flight, when the peer has shrunk its\nwindow to zero: tcp_retransmit_timer() only aborts orphans then.\n\nTwo corner cases needing non-default settings are not covered, which is\nfine: an idle subflow refreshed by keepalives still keeps the orphan\nwhen the stale detection is disabled, and tcp_orphan_retries is ignored.\n\nThis was found by an AI code review agent, while reviewing the previous\ncommit. With its reproducer and a long pause, the orphan was kept until\nthe end of the pause. It is now reset as TCP does, respecting\ntcp_retries2.\n\nNote for the backports: this patch is needed with the previous one, and\nbefore v6.15, tcp_rto_max() can be replaced by TCP_RTO_MAX.",
+                "severity": "HIGH",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146289",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146289",
+                    "https://git.kernel.org/stable/c/0d3e282cfc3542f17a6e5dc1726a3ceca358a90e"
+                ]
+            },
+            "CVE-2026-146291": {
+                "cve_id": "CVE-2026-146291",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\npmdomain: imx8m-blk-ctrl: Remove the power notifier on probe failure\n\nIf devm_of_platform_populate() fails, the probe returns leaving the\npower notifier registered on the bus power domain, while the memory\nholding it is released. Remove it.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146291",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146291",
+                    "https://git.kernel.org/stable/c/4cec4c77114b5b4b68853da4b183b15ec882a074"
+                ]
+            },
+            "CVE-2026-146292": {
+                "cve_id": "CVE-2026-146292",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\npmdomain: core: clear states after freeing them\n\ngenpd_free_data() frees the genpd power states through the ->free_states()\ncallback, but leaves genpd->states and genpd->state_count pointing at the\nfreed memory.\n\nProviders that allocate the states themselves hand them over to genpd by\nsetting ->free_states().  When they fail after genpd has taken over, they\nstill run their own free helper, as psci_pd_init() and the RISC-V SBI idle\ndriver do:\n\n    remove_pd:\n            pm_genpd_remove(pd);  /* frees states via ->free_states() */\n    ...\n            dt_idle_pd_free(pd);  /* frees them again */\n\nThe second call dereferences the freed states array and frees it again,\ncausing a use-after-free and a double free.\n\nClear genpd->states and genpd->state_count once the states have been\nfreed, so that a later free helper becomes a no-op.\n\nThis issue was found by manual code inspection.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146292",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146292",
+                    "https://git.kernel.org/stable/c/2d0540761878365e599d43178118bd9a7b1773b3"
+                ]
+            },
+            "CVE-2026-146294": {
+                "cve_id": "CVE-2026-146294",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nperf/core: Fix UAF from remove_on_exec with perf_event_open()\n\nperf_event_open() installs the event into the target context and then\ndrops the target's exec_update_lock before linking event->owner_entry\ninto current->perf_event_list. This leaves a window in which the\ntarget can exec() while the event is live in its context but not yet\non the owner's list.\n\nIf the event has attr.remove_on_exec set, perf_event_remove_on_exec()\ndetaches it in that window through perf_remove_from_owner(), which\ndoes list_del_init(&event->owner_entry) on the not-yet-linked entry\nand clears event->owner. perf_event_open() then continues and adds\nthe now ownerless event to current->perf_event_list:\n\n  CPU 0: perf_event_open()          CPU 1: target task exec()\n  ------------------------          -------------------------\n  perf_install_in_context(event)\n  event->owner = current\n  up_read(exec_update_lock)\n                                    down_write(exec_update_lock)\n                                    perf_event_remove_on_exec()\n                                      perf_remove_from_owner(event)\n                                        list_del_init(&event->owner_entry)\n                                        event->owner = NULL\n                                    up_write(exec_update_lock)\n  list_add_tail(&event->owner_entry,\n                &current->perf_event_list)\n\nWhen the event fd is closed, perf_release() sees event->owner == NULL,\nskips unlinking owner_entry and frees the event, leaving a dangling\nentry on the opener's perf_event_list. The next walk of that list,\ne.g. perf_event_exit_task() or PR_TASK_PERF_EVENTS_{EN,DIS}ABLE,\nis a use-after-free.\n\nFix this by linking the event into current->perf_event_list before\nreleasing exec_update_lock, so exec() cannot observe the event until\nit is fully published. Lock order is exec_update_lock ->\nperf_event_mutex, the same as perf_event_exit_task() called from\nexec, so no new dependency is introduced.",
+                "severity": "HIGH",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146294",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146294",
+                    "https://git.kernel.org/stable/c/11c77d21cc5b1822ab70b40f0a88535364141541"
+                ]
+            },
+            "CVE-2026-146295": {
+                "cve_id": "CVE-2026-146295",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nperf/core: Fix perf_sample_data reuse across software events\n\ndo_perf_sw_event() passes one on-stack struct perf_sample_data to every\nmatching event. perf_prepare_sample() fills in the fields an event\nsamples, marks them in data->sample_flags and skips fields that are\nalready marked, and those marks survive from one event to the next.\n\nSo a sampling event later in the list emits the sample ID, timestamp,\npid/tid and callchain prepared for an earlier one. Its record size is\ncomputed from the earlier event's dynamic fields as well and can come\nout smaller than what is written, in which case the kernel writes past\nits ring-buffer reservation over the records that follow.\n\nTwo \"perf record -e page-faults,context-switches -c 1 -a\" sessions\nrunning at the same time hit this: the one started first gets the\nother's sample IDs and fails with \"Bad address\".\n\nCommit:\n\n   1d1bfe30dad5 (\"perf/core: Fix perf_sample_data not properly initialized for different swevents in perf_tp_event()\")\n\nfixed the same problem for tracepoints. Do the same here: initialize\nthe struct for each matching event. While at it, drop the unused 'data'\nargument of perf_swevent_match().",
+                "severity": "HIGH",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146295",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146295",
+                    "https://git.kernel.org/stable/c/5657f24f5bdaa0418c160ed598dd3b3084c7cb48"
+                ]
+            },
+            "CVE-2026-146296": {
+                "cve_id": "CVE-2026-146296",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nperf/core: Fix perf_pmu_register() sysfs race\n\nOnly expose the sysfs files after fully initializing the data they expose.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146296",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146296",
+                    "https://git.kernel.org/stable/c/00d8020312c2568bd94abad188fa0c54ad00c292"
+                ]
+            },
+            "CVE-2026-146297": {
+                "cve_id": "CVE-2026-146297",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nperf/core: Drop css refcount on perf_cgroup_ensure_storage() failure\n\nperf_cgroup_connect() takes a css refcount with\ncss_tryget_online_from_dir().  If perf_cgroup_ensure_storage() fails,\nthe function returns without dropping the refcount, so the css is\nnever freed and the cgroup cannot be released after rmdir.",
+                "severity": "LOW",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146297",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146297",
+                    "https://git.kernel.org/stable/c/5637dd68129a35e0935eda7e7989a86e6d17ff52"
+                ]
+            },
+            "CVE-2026-146298": {
+                "cve_id": "CVE-2026-146298",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nperf/core: Don't let BPF programs read an uninitialized sample address\n\nA BPF program attached to a perf event gets a struct\nbpf_perf_event_data, and reading its addr field turns into a load from\nthe perf_sample_data the sample is being assembled in. The verifier\nallows that load no matter which fields the event samples.\n\nperf_sample_data_init() used to store the address unconditionally, so\nthe program read 0 when there was none. To touch fewer cachelines, it\nnow stores the address only when it is non-zero, and\nperf_prepare_sample() fills it in only when the event samples it\n(PERF_SAMPLE_ADDR, PHYS_ADDR or DATA_PAGE_SIZE). For all other events,\nincluding context switches, cpu-clock and hardware counters like\ncycles, the program reads whatever was left in that stack slot, often a\nkernel pointer.\n\nKernels built with CONFIG_INIT_STACK_ALL_ZERO, the default when the\ncompiler supports it, mostly hide this by clearing the struct on\nfunction entry. With INIT_STACK_ALL_PATTERN the program reads the fill\npattern instead.\n\nClear the address before running the program if nobody filled it in,\nthe same way the SIGTRAP path already checks PERF_SAMPLE_ADDR before\nusing it. Events without a BPF program are not affected.",
+                "severity": "LOW",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146298",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146298",
+                    "https://git.kernel.org/stable/c/11a2f6b60bf638cecabfe05c147f1929cb2925a4"
+                ]
+            },
             "CVE-2026-22976": {
                 "cve_id": "CVE-2026-22976",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
@@ -128072,24 +128576,6 @@
                     "https://git.kernel.org/stable/c/007b87f6a7c38959ed79cf7d3fd7b3b4eb5f67fd"
                 ]
             },
-            "CVE-2026-98454": {
-                "cve_id": "CVE-2026-98454",
-                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
-                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nsmb: client: fix create context out-of-bounds reads\n\nsmb2_parse_contexts() validates the complete create-context area but\ndoes not limit each record to its Next field before dispatching it.  A\nmalformed chain can therefore expose bytes beyond the current context to\na handler.  The QFid handler also used a full response-structure cast\nalthough it only reads DiskFileId.\n\nThe SMB2/SMB3 lease parsers made the same layout assumption: they read\nLeaseState and LeaseFlags at canonical offsets rather than at\nDataOffset.  A valid non-canonical DataOffset could therefore yield\nunrelated in-bounds data, while a short DataLength was still accepted.\n\nLimit each context to its Next value, reject offsets before the context\nheader, and reject malformed chains.  Bound the name range by the current\ncontext and do not dispatch a known handler when DataLength is zero.  Read\nthe QFid DiskFileId only when the context data covers that field.  Parse the\nlease context from DataOffset and require DataLength to match the v1 or v2\nlease_context size used by ksmbd.  A size mismatch skips lease parsing\nwithout failing the open.",
-                "severity": "MEDIUM",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "0",
-                        "identifier": "el9"
-                    }
-                ],
-                "references": [
-                    "https://access.redhat.com/security/cve/CVE-2026-98454",
-                    "https://nvd.nist.gov/vuln/detail/CVE-2026-98454",
-                    "https://git.kernel.org/stable/c/05a7fd80024ff32b9b40ab1478bb172eeab1c386"
-                ]
-            },
             "CVE-2026-98455": {
                 "cve_id": "CVE-2026-98455",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
@@ -141664,8 +142150,8 @@
             },
             "CVE-2026-99998": {
                 "cve_id": "CVE-2026-99998",
-                "title": "Title Not Available",
-                "description": "Description Not Available",
+                "title": "CVE-2026-99998",
+                "description": "A flaw was found in the Linux kernel's Apple Magic Mouse/Trackpad HID driver (hid-magicmouse). When the driver parses an input report that declares an embedded sub-report larger than the data actually received, a crafted report from a connected Magic Trackpad could cause an out-of-bounds read past the end of the report buffer. This could lead to a system crash (denial of service) or the disclosure of kernel memory.",
                 "severity": "MEDIUM",
                 "status": "open",
                 "events": [
@@ -155074,6 +155560,24 @@
                     "https://git.kernel.org/stable/c/1d7f1049035b2060342f11eff957cf567d810bdc"
                 ]
             },
+            "CVE-2024-26979": {
+                "cve_id": "CVE-2024-26979",
+                "title": "Rejected reason: This CVE ID has been rejected or withdrawn by it ...",
+                "description": "Rejected reason: This CVE ID has been rejected or withdrawn by its CVE Numbering Authority.",
+                "severity": "UNKNOWN",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el8"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2024-26979",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2024-26979",
+                    "https://git.kernel.org/stable/c/c560327d900bab968c2e1b4cd7fa2d46cd429e3d"
+                ]
+            },
             "CVE-2024-26999": {
                 "cve_id": "CVE-2024-26999",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
@@ -162490,6 +162994,24 @@
                     "https://git.kernel.org/stable/c/4c189fd40a09a03f9a900bedb2d9064f1734d72a"
                 ]
             },
+            "CVE-2025-38026": {
+                "cve_id": "CVE-2025-38026",
+                "title": "Rejected reason: This CVE ID has been rejected or withdrawn by it ...",
+                "description": "Rejected reason: This CVE ID has been rejected or withdrawn by its CVE Numbering Authority.",
+                "severity": "UNKNOWN",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el8"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2025-38026",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2025-38026",
+                    "https://ubuntu.com/security/CVE-2025-38026"
+                ]
+            },
             "CVE-2025-38029": {
                 "cve_id": "CVE-2025-38029",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
@@ -169310,6 +169832,24 @@
                     "https://access.redhat.com/security/cve/CVE-2025-71135",
                     "https://nvd.nist.gov/vuln/detail/CVE-2025-71135",
                     "https://git.kernel.org/stable/c/20597b7229aea8b5bc45cd92097640257c7fc33b"
+                ]
+            },
+            "CVE-2025-71149": {
+                "cve_id": "CVE-2025-71149",
+                "title": "Rejected reason: This CVE ID has been rejected or withdrawn by it ...",
+                "description": "Rejected reason: This CVE ID has been rejected or withdrawn by its CVE Numbering Authority.",
+                "severity": "UNKNOWN",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el8"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2025-71149",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2025-71149",
+                    "https://git.kernel.org/stable/c/0126560370ed5217958b85657b590ad25e8b9c00"
                 ]
             },
             "CVE-2025-71154": {
@@ -182704,6 +183244,366 @@
                     "https://git.kernel.org/stable/c/6f3f5f3c9bdc0c32369428d19c6e1bc0abbb1d4b"
                 ]
             },
+            "CVE-2026-146243": {
+                "cve_id": "CVE-2026-146243",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nlsm: don't call d_path() when current->fs is NULL\n\nWhen the last reference to a file is put from exit_task_work(), the task\nhas already run exit_fs(), so current->fs is NULL.\n\nsyzbot reported:\n\nCall trace:\n get_fs_root_rcu fs/d_path.c:244 [inline]\n d_path+0x224/0x4dc fs/d_path.c:287\n audit_log_d_path+0xdc/0x19c kernel/audit.c:2221\n audit_log_lsm_data+0xe0/0x12d0 security/lsm_audit.c:199\n dump_common_audit_data security/lsm_audit.c:421 [inline]\n...\n security_file_open+0xec/0x258 security/security.c:2739\n do_dentry_open+0x2a8/0xfbc fs/open.c:973\n vfs_open+0x44/0x2dc fs/open.c:1101\n dentry_open+0x74/0xc0 fs/open.c:1124\n...\n security_file_release+0x84/0x148 security/security.c:2424\n __fput+0x2c4/0x74c fs/file_table.c:506\n ____fput+0x20/0x30 fs/file_table.c:541\n task_work_run+0x1cc/0x25c kernel/task_work.c:233\n exit_task_work include/linux/task_work.h:40 [inline]\n do_exit+0x58c/0x1a74 kernel/exit.c:986\n\nd_path() renders a path relative to current->fs->root.  After exit_fs()\nthere is no such root, and no substitute root is meaningful: the\nrecord's pid/comm describe a task that can no longer name the file, and\nthe file may have been opened by a different task entirely.  Falling\nback to another root would produce a well-formed but misleading path,\nso report the field as path=?\n\nHandle this in audit_log_lsm_data(), where the meaning of the field is\nknown, for LSM_AUDIT_DATA_PATH (Smack file_open), LSM_AUDIT_DATA_FILE\n(SELinux file_open), LSM_AUDIT_DATA_IOCTL_OP and the AF_UNIX path in\nLSM_AUDIT_DATA_NET.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el8"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146243",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146243",
+                    "https://git.kernel.org/stable/c/09efa50d5cb257cf02ce5383cf422613627fba80"
+                ]
+            },
+            "CVE-2026-146244": {
+                "cve_id": "CVE-2026-146244",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nkprobes: Cool optprobe when dequeuing from optimizing_list\n\nOn x86, setup_detour_execution() redirects INT3 hits to op->optinsn.insn\nas soon as KPROBE_FLAG_OPTIMIZED is set in optimize_kprobe(), before\narch_optimize_kprobes() patches the jump. A task can therefore be\npreempted inside op->optinsn.insn while the probe is still on\noptimizing_list.\n\nHowever, unoptimize_kprobe() dequeues an optprobe from optimizing_list\ndirectly with list_del_init(&op->list). If the last child kprobe is then\nunregistered, kprobe_disarmed() becomes true and\n__unregister_kprobe_bottom() can free op->optinsn.insn after only\nsynchronize_rcu(), causing a use-after-free when the preempted task\nresumes.\n\nMove the probe to cur->cooling_list instead so it waits for a Tasks RCU\ngrace period, and promote already-unused cooling_list entries to\nfreeing_list in optprobe_dispatch_generation() to reclaim them in a\nsingle grace period.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el8"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146244",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146244",
+                    "https://git.kernel.org/stable/c/49bb2f84fec026377a55b3df19b992082ab541a8"
+                ]
+            },
+            "CVE-2026-146247": {
+                "cve_id": "CVE-2026-146247",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nthermal: sysfs: take the zone lock in the tzp attribute handlers\n\nThe thermal zone parameter (tz->tzp) sysfs attributes - sustainable_power,\nk_po, k_pu, k_i, k_d, integral_cutoff, slope and offset - dereference\ntz->tzp without holding the zone lock:\n\n\tif (!tz->tzp)\n\t\treturn -EIO;\n\t...\n\ttz->tzp->name = value;\n\nFor a zone registered without thermal zone parameters (tzp == NULL at\nregistration - the thermal testing zones, ACPI thermal and every driver\nusing thermal_zone_device_register_with_trips(..., NULL, ...)),\npower_allocator_bind() allocates tz->tzp and power_allocator_unbind()\nfrees it and sets it back to NULL, both under the zone lock:\n\n\ttz->tzp = kzalloc(sizeof(*tz->tzp), GFP_KERNEL);\n\t...\n\tparams->allocated_tzp = true;\n\t/* unbind */\n\tif (params->allocated_tzp) {\n\t\tkfree(tz->tzp);\n\t\ttz->tzp = NULL;\n\t}\n\nbind/unbind run from policy_store() -> thermal_zone_device_set_policy()\nunder the zone lock when the governor is switched to or away from\npower_allocator.  The tzp attribute handlers take no lock, so a read or\nwrite of one of these files racing a governor switch dereferences a\nfreed tz->tzp or a NULL pointer.  The read side (0644) is reachable by\nan unprivileged user.\n\nKASAN, one test thermal zone, one loop switching the policy between\npower_allocator and step_wise and one loop writing k_pu, panics in\nseconds:\n\n  BUG: KASAN: slab-use-after-free in k_pu_store+0xd7/0x130\n  Write of size 4 at addr ffff8880064e5c94 by task init\n   k_pu_store+0xd7/0x130\n   dev_attr_store+0x46/0x70\n   sysfs_kf_write+0xed/0x110\n   kernfs_fop_write_iter+0x29f/0x380\n   vfs_write+0x5df/0x950\n   ksys_write+0xfd/0x1e0\n  Allocated by task:\n   power_allocator_bind+0x51a/0x600\n   thermal_set_governor+0x86/0x170\n   thermal_zone_device_set_policy+0x58/0xb0\n  Freed by task:\n   power_allocator_unbind+0xad/0xd0\n   thermal_set_governor+0x57/0x170\n   thermal_zone_device_set_policy+0x58/0xb0\n\nTake the zone lock in the tzp attribute handlers, as mode_show() and\nweight_store() already do (\"Don't race with governors using the\n'weight' value\").  The governor already reads these fields under the\nzone lock, so this also serialises the PID constant updates against a\nrunning power_allocator.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el8"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146247",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146247",
+                    "https://git.kernel.org/stable/c/52424a7805a05286743a5e9cb2dfe6548480b4af"
+                ]
+            },
+            "CVE-2026-146249": {
+                "cve_id": "CVE-2026-146249",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/amdgpu: switch vm->tlb_seq to dma_fence_chain handling v4\n\nThe vm->tlb_seq handling for per VMID based TLB invalidation was always\nrather fragile and relied on grabbing the dma_fence spinlock to make sure\nthat callbacks executed in the right order. Otherwise it could happen that\ndifferent callbacks raced with each other (e.g. callback 1 starting\nworker while callback 2 incremented the sequence which is read by\nworker).\n\nAlan now pointed out that even this doesn't work correctly because\ndifferent PTDE/PTE updates might use different locks and their signaling\nis not necessarily in the same order and on the same GPU.\n\nDitch the whole approach and drop the callback, instead use a\ndma_fence_chain to track all PDE/PTE updates and just iterate over them\nto get the last completed one when asked. Also make sure that PDE updates\nuse the same path as PTE updates for consistency.\n\nThis not only fixes rare GPU page faults in the kernel queues but also\npotentially issues with the user queues should a PDE update make a TLB\ninvalidation necessary.\n\nv2: also handle the case where the chain head is already signaled as\n    pointed out by Alan.\nv3: keep stub fence and add NULL pointer check for CPU update\nv4: fix memory leak in amdgpu_vm_update_pdes and improve GC.\n\n(cherry picked from commit d4ff70871a0040681ae577f1a617d54a18cd152c)",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el8"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146249",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146249",
+                    "https://git.kernel.org/stable/c/512bf5c2e57d4b4a139fdc3ab055e069630ac897"
+                ]
+            },
+            "CVE-2026-146253": {
+                "cve_id": "CVE-2026-146253",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nudp: only quit inuse scan early on identical SO_REUSEPORT sockets\n\nCommit df560056d960 (\"udp: inuse checks can quit early for reuseport\")\noptimized udp_lib_lport_inuse() and udp_lib_lport_inuse2() to return 0\nimmediately upon encountering the first same-UID SO_REUSEPORT socket\nthat matches under wildcard conflict rules.\n\nHowever, a socket that matches under wildcard rules (or shares only a\nrelaxed subset of bind attributes) does not guarantee that the remaining\nsockets in hslot->head or hslot2->head are conflict-free for the new\nsocket. Because IPv4 UDP sockets prepend to the head of the hash chain,\nan unprivileged local user can bind a non-conflicting SO_REUSEPORT\nsocket (e.g., 127.0.0.2:PORT) ahead of another user's exclusive\n127.0.0.1:PORT UDP listener, then bind 0.0.0.0:PORT (returning early on\n127.0.0.2:PORT without reaching the exclusive listener), and finally\nbind 127.0.0.1:PORT at the head of hslot2->head to intercept cross-UID\nUDP datagrams.\n\nOnly take the O(1) early exit when sk and sk2 share the exact same\nconflict domain (sk_family, ipv6_only_sock(), sk_bound_dev_if,\nsk_reuse, and exact receive address via inet_rcv_saddr_equal() with\nmatch_wildcard=false), and continue scanning the hash chain otherwise.\nThis preserves O(1) bind scaling for identical SO_REUSEPORT groups while\npreventing cross-UID conflict checks from being skipped.\n\nThis issue was discovered with an AI-assisted code review tool (ARTIST)\nand reproduced in QEMU/KVM on an unmodified v7.4-rc3 kernel without\nkernel modifications or error injection; a standalone reproducer is\navailable on request. This revised exact-match fastpath patch was\ncompile-tested with -Werror and checked with checkpatch.pl --strict; it\nhas not yet been runtime-tested against the reproducer or kernel\nselftests.",
+                "severity": "HIGH",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el8"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146253",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146253",
+                    "https://git.kernel.org/stable/c/4c12ee54adde78eb77e4ba0e91c2736df3cee6cf"
+                ]
+            },
+            "CVE-2026-146270": {
+                "cve_id": "CVE-2026-146270",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nsmb: client: use clear_and_wake_up_bit() for the inode flag bits\n\ncifs_done_oplock_break() clears CIFS_INODE_PENDING_OPLOCK_BREAK with\nclear_bit() and then calls wake_up_bit(). clear_bit() does not return a\nvalue and is unordered, and wake_up_bit() checks for waiters with a\nlockless waitqueue_active(). The comment on wake_up_bit() requires a full\nbarrier after the bit is cleared and before wake_up_bit() is called; the\ncomment on waitqueue_active() explains why: without it, the\nwaitqueue_active() load can be satisfied before the cleared bit is\nvisible. The waiter, wait_on_bit() in cifs_get_writer(), adds itself to\nthe wait queue, sets its task state (a full barrier) and then tests the\nbit. The waker can therefore see an empty wait queue while the waiter\nstill sees the bit set, and the wakeup is lost. The writer then sleeps in\nTASK_KILLABLE, with no timeout, until it gets a fatal signal or until\nanother oplock break completes on the inode.\n\ncifs_get_writer() and cifs_put_writer() clear and wake\nCIFS_INODE_PENDING_WRITERS in the same way, for the wait_on_bit() in\ncifs_oplock_break(). Holding writers_lock does not help there, because\nthe waiter does not take it.\n\nUse clear_and_wake_up_bit(), which is clear_bit_unlock(), then\nsmp_mb__after_atomic(), then wake_up_bit(). This also makes the clear a\nrelease operation, which pairs with the acquire semantics of a\nsuccessful wait_on_bit().\n\nA 2024 RFC series converted these three sites in \"[PATCH 9/9] Use\nclear_and_wake_up_bit() where appropriate.\" (link below), but that patch\nwas dropped from later versions of the series; this completes the change\nfrom that RFC that was not merged.\n\nThe outcome is allowed by the Linux kernel memory model for a litmus test\nderived from the code, and by the AArch64 and PPC models for a litmus\ntest of the same pattern. The fix was checked with herd7 on these litmus\ntests with the barrier added (LKMM, AArch64, PPC models: forbidden).\n\nThe problem was found, and this patch prepared, with the help of a\nformal analysis tool we are developing that uses AI assistance; I have\nreviewed the analysis and the patch.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el8"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146270",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146270",
+                    "https://git.kernel.org/stable/c/112632dac76cc1a7030b24c95b221e701667a07a"
+                ]
+            },
+            "CVE-2026-146271": {
+                "cve_id": "CVE-2026-146271",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nsmb: client: use a counter for the nonce of encrypted messages\n\nThe nonce of an encrypted message must not be used for any other\nencrypted message within the session (MS-SMB2 3.1.4.3).\nfill_transform_hdr() filled it with random bytes, which only makes a\ncollision unlikely: with 11 random bytes for AES-CCM and 12 for AES-GCM\nthe probability of a collision after n messages is about n^2 / 2^89 or\nn^2 / 2^97. But with AES-CCM and AES-GCM a reused nonce reveals the XOR\nof the two plaintexts and, for AES-GCM, the authentication key, which\nallows forging messages.\n\nLike Samba, use a 64-bit counter of the session for the first 8 bytes\nof the nonce, followed by random bits chosen when the session is\nallocated, 32 bits for AES-GCM and 24 bits for AES-CCM. This makes the\nnonce unique for the session, also\nwhen several channels encrypt in parallel, see smb3_new_enc_nonce().\n\nfill_transform_hdr() now fails if the session isn't found, like\ncrypt_message() does when it looks up the encryption key.",
+                "severity": "HIGH",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el8"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146271",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146271",
+                    "https://git.kernel.org/stable/c/00f21240b7d35885ecc74437232e56523e04ad3f"
+                ]
+            },
+            "CVE-2026-146272": {
+                "cve_id": "CVE-2026-146272",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nsmb: client: fix shift of SID authority[0] in sid_to_key_str()\n\nsid_to_key_str() builds the description of the cifs.idmap key from a\nSID. The identifier authority is a 48-bit big-endian number held in six\nbytes, and the function assembles it by shifting authority[5]..[1] by 0,\n8, 16, 24 and 32 bits. authority[0] is then shifted by 48 instead of 40,\nwhich leaves bits 40-47 empty and puts the top byte in bits 48-55.\n\nA SID whose first authority byte is not zero is therefore converted to\nthe wrong string, and the idmap upcall is asked to map a SID other than\nthe one the server sent.\n\nThe value can also need 14 hex digits, while SID_STRING_BASE_SIZE\nreserves room for \"-0x\" plus 12. With a revision of two or three digits\nthe string no longer fits and sprintf() writes one or two bytes past\nthe size requested from kmalloc().\n\nShift authority[0] by 40 so that the authority is the 48-bit value the\ncomment and the buffer size expect.\n\nFound by a static analysis tool.",
+                "severity": "HIGH",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el8"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146272",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146272",
+                    "https://git.kernel.org/stable/c/0c7b34cadb37e51f1790908096b6eccb5355cfbd"
+                ]
+            },
+            "CVE-2026-146276": {
+                "cve_id": "CVE-2026-146276",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nselinux: check FILE__MAP when rechecking remapped backing files\n\nremap_file_pages() establishes a new mapping at a caller-chosen page\noffset, so it must pass the FILE__MAP check that mmap() performs.\nGive selinux_backing_file_recheck() a bool map argument:\nremap_file_pages() requires map on the user-visible file with the\ncaller's credentials, and on every saved layer and the lowest backing\nfile with the respective mounter's credentials. mprotect() keeps its\nexisting checks, where map is not required on any layer.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el8"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146276",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146276",
+                    "https://git.kernel.org/stable/c/1c8761d7cd8004646c585f2bfe639ee529a54652"
+                ]
+            },
+            "CVE-2026-146277": {
+                "cve_id": "CVE-2026-146277",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nselinux: fix uninit-value in selinux_socket_connect_helper()\n\nDuring fuzz testing, the following issue was discovered:\n\nBUG: KMSAN: uninit-value in netlbl_conn_setattr+0x3cc/0x5d0\n net/netlabel/netlabel_kapi.c:1144\n netlbl_conn_setattr+0x3cc/0x5d0 net/netlabel/netlabel_kapi.c:1144\n selinux_netlbl_socket_connect_helper security/selinux/netlabel.c:569\n selinux_netlbl_socket_connect_locked security/selinux/netlabel.c:597\n selinux_netlbl_socket_connect+0x23b/0x320 security/selinux/netlabel.c:615\n selinux_socket_connect+0xe8/0x140 security/selinux/hooks.c:5052\n security_socket_connect+0x83/0x130 security/security.c:4708\n __sys_connect_file net/socket.c:2049 [inline]\n __sys_connect+0x19f/0x270 net/socket.c:2066\n __x64_sys_connect+0x3e/0x50 net/socket.c:2072\n\nLocal variable address created at:\n __sys_connect+0x94/0x270 net/socket.c:2061\n\nselinux_socket_connect_helper() does not validate addrlen against\nsizeof(struct sockaddr_in) for UDP and RAW sockets, unlike TCP/SCTP.\nA short connect(2) with addrlen=2 causes netlbl_conn_setattr() to read\nuninitialized sin_addr from the kernel stack.\n\nAdd addrlen validation for AF_INET and AF_INET6 before the TCP/SCTP\nblock, folding in the existing AF_UNSPEC early return. Drop the\nnow-redundant checks from inside the TCP/SCTP block.\n\nFound by Linux Verification Center (linuxtesting.org) with Syzkaller.\n\n[PM: backtrace trim due to line length, drop bogus 'Fixes:' tag]",
+                "severity": "LOW",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el8"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146277",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146277",
+                    "https://git.kernel.org/stable/c/129d497e832e499a259e1384caf1cf882368f5f5"
+                ]
+            },
+            "CVE-2026-146278": {
+                "cve_id": "CVE-2026-146278",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nselinux: zero-initialize permission name array in masked av dump\n\nsecurity_dump_masked_av() declares an on-stack array\n\n\tchar *permission_names[SEL_VEC_MAX];\n\nand only fills the entries that correspond to permissions actually\ndefined for the target class (and its common) via hashtab_map() and\ndump_masked_av_helper().  It then walks the set bits of the masked\naccess vector and logs, for each bit, permission_names[index] or the\n\"????\" fallback when the slot is NULL.\n\nThe array is never initialized, so any set bit whose index has no\ndefined permission for the class reads an uninitialized stack pointer,\nwhich is then passed to audit_log_format(\"%s\").\n\nZero-initialize the array so undefined slots are NULL and are reported\nas \"????\", exactly as the existing fallback intends.  Rejecting such AV\nrules at load time is deliberately not done here: it would break\npolicies that older toolchains legitimately produced.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el8"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146278",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146278",
+                    "https://git.kernel.org/stable/c/0d924708164a52243f5a03533a65e44e86666bd2"
+                ]
+            },
+            "CVE-2026-146279": {
+                "cve_id": "CVE-2026-146279",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nselinux: restore the context string on -ESTALE retry\n\nsecurity_context_to_sid_core() retries the conversion when\nsidtab_context_to_sid() returns -ESTALE because a policy reload froze\nthe sidtab in the meantime.  The retry passes scontext2 to\nstring_to_context_struct() again, but that function mutates its input:\nit replaces the ':' separators with NUL bytes while parsing.  On the\nsecond pass the user field is followed by a NUL instead of a ':', so the\nparse fails with -EINVAL for any context, including a perfectly valid\none.\n\nWithout force this makes the caller see -EINVAL for a valid context.\nWith force the (pristine) saved copy gets stored as an uninterpreted,\nunmapped context, so a valid context is treated as unlabeled until the\nnext policy reload.\n\nRestore scontext2 from the caller's buffer before retrying, as\nservices_convert_context() already does for the same reason.  The\nbuffer was allocated by kmemdup_nul() with scontext_len + 1 bytes and\nthe parser never writes past the terminating NUL, so copying\nscontext_len bytes restores it exactly.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el8"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146279",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146279",
+                    "https://git.kernel.org/stable/c/18992343da2aa061667d6d977419b0522f4d4a7c"
+                ]
+            },
+            "CVE-2026-146280": {
+                "cve_id": "CVE-2026-146280",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nselinux: recheck backing files on remap_file_pages()\n\nremap_file_pages() re-runs the mmap permission check on the file that is\nalready installed in the VMA.  On a stacked filesystem that file is the\nbacking file, but the check is still the plain mmap_file hook: it checks\nthe backing inode with the caller's credentials instead of the mounter's,\nskips the intermediate backing layers, and can deny a valid remap with a\nspurious fd { use } check between the caller and the mounter domain.\n\nReuse the backing-file recheck that mprotect() performs: check the user\nfile with the caller's credentials, then every saved mounter and the\nlowest backing file with the mounter's credentials.  The helper is shared\nwith selinux_file_mprotect() so the two paths cannot drift apart again.\n\nWith an overlayfs mount and a policy that grants the user access to the\ntop-level file but no fd { use } to the mounter domain,\nremap_file_pages() fails with EACCES and logs the following denial, while\nit succeeds after this change:\n\n  avc:  denied  { use } for pid=123 comm=\"remap\"\n    scontext=...user_t tcontext=...mounter_t tclass=fd\n\nPolicies that deny the user file or a backing layer still deny the remap.",
+                "severity": "LOW",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el8"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146280",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146280",
+                    "https://git.kernel.org/stable/c/103dadeedd27a10c80104b68470aee25fdcbcfcb"
+                ]
+            },
+            "CVE-2026-146282": {
+                "cve_id": "CVE-2026-146282",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nselinux: prevent stale AVC insertions after policy changes\n\nA cache miss can compute a decision under the old policy and pass the\nlatest_notif check in avc_insert(), then be delayed until after a policy\nchange has flushed the AVC and updated latest_notif.  Inserting the old\ndecision at that point allows subsequent cache hits to keep using the\nold permissions, including permissions revoked by the new policy.\n\nKeep security_compute_av() and avc_insert() in one RCU read-side\ncritical section.  Both selinux_policy_commit() and security_set_bools()\npublish the new policy and wait for an RCU grace period before flushing\nthe AVC.  This ensures that insertions based on the old policy finish\nbefore the flush.  The sequence-number check alone cannot provide that\nguarantee, even when it takes the notification lock.\n\nThe insertion path uses nonblocking allocations and already runs under\nRCU when called from avc_has_extended_perms(), where the new read-side\ncritical section simply nests within the existing one.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el8"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146282",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146282",
+                    "https://git.kernel.org/stable/c/1579a8e2fb79531824f378b36fe48ebc551ff566"
+                ]
+            },
+            "CVE-2026-146283": {
+                "cve_id": "CVE-2026-146283",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nselinux: do not cache permissive grants after enabling enforcing mode\n\nIn permissive mode avc_denied() allows a denied access and records the\ngrant in the AVC node via avc_update_node(AVC_CALLBACK_GRANT).  Enabling\nenforcing mode relies on the subsequent avc_ss_reset() to flush such\ngrants.  The enforcing check and the node update are not atomic though:\n\n  CPU A (permissive check)     CPU B (setenforce 1)  CPU C (same access)\n  avc_denied()\n    enforcing_enabled() false\n                               enforcing_set(1)\n                               avc_flush()\n                                                     cache miss,\n                                                     avc_insert()\n    avc_update_node(GRANT)\n      finds the new node\n\nToggling enforcing mode does not change the policy seqno, so the node\ninserted by CPU C has the same seqno as the decision CPU A checked, and\nthe seqno check in avc_update_node() does not catch it.  The grant then\nstays cached in enforcing mode, and subsequent checks allow the access\nwithout a denial until the node is flushed or reclaimed.  The same\napplies to extended permission grants.\n\nRecheck the enforcing mode under the bucket lock before applying a\ngrant, unless the domain is permissive.  avc_flush() takes every bucket\nlock after enforcing_set(), so an update that takes the lock after the\nflush of its bucket observes enforcing mode, while any grant applied\nbefore is removed by the flush.  The current access is still allowed,\nas it was checked before the switch; only the grant is not cached.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el8"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146283",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146283",
+                    "https://git.kernel.org/stable/c/0d688f79f6753346ec04e2f2c5583e11a72f27d9"
+                ]
+            },
+            "CVE-2026-146288": {
+                "cve_id": "CVE-2026-146288",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nmptcp: count orphans as TCP does\n\nThe MPTCP sockets orphaned by close() were not counted in\ntcp_orphan_count, contrary to TCP: tcp_max_orphans did not limit them,\nand they were not visible in /proc/net/sockstat.\n\nThis is all the more needed since commit \"mptcp: keep an orphan while it\ncan send its data\": an orphan can then be kept longer than its close\ntimeout, e.g., as Sashiko noticed, by a peer acking the data at the TCP\nlevel only, without moving the DATA_ACK.\n\nCount them, and as TCP does, reset an orphan when there are too many\norphans, or when TCP uses too much memory: at close(), and when its\nclose timeout expires while it is kept to send its data. This is similar\nto what tcp_out_of_resources() does from the TCP timers, without the\nstricter limit for the stalled orphans. These resets are counted in\nTCPAbortOnMemory, not in a new MPTCP counter: the MPTCP orphans now\nshare the TCP orphan count and limits.\n\nThis has been found by a review agent, and validated with a script\nclosing 8 connections whose peer doesn't read, with tcp_max_orphans set\nto 4: the MPTCP orphans were all kept, without being counted, while\nother orphans were reset. Now, only 5 or 6 are kept, vs 4 or 5 with TCP,\nwhich also checks the limit from the timers of its orphans.",
+                "severity": "HIGH",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el8"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146288",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146288",
+                    "https://git.kernel.org/stable/c/268d209749faeaddd6dc8223a837d70f777ebe38"
+                ]
+            },
+            "CVE-2026-146289": {
+                "cve_id": "CVE-2026-146289",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nmptcp: limit an orphan probing a zero window\n\nSince the previous commit, an orphan with data to send is kept while\nthe peer acks something, at least the window probes: a peer keeping its\nwindow closed, e.g. not reading, could then keep the orphan forever.\n\nTCP limits this for its orphans: tcp_probe_timer() aborts them instead\nof probing again after the max interval. The subflows of an MPTCP orphan\nare not orphaned: they probe again then, and back off once more, up to\ntcp_retries2. So check if TCP would have aborted them, when the close\ntimeout expires. Same with data in flight, when the peer has shrunk its\nwindow to zero: tcp_retransmit_timer() only aborts orphans then.\n\nTwo corner cases needing non-default settings are not covered, which is\nfine: an idle subflow refreshed by keepalives still keeps the orphan\nwhen the stale detection is disabled, and tcp_orphan_retries is ignored.\n\nThis was found by an AI code review agent, while reviewing the previous\ncommit. With its reproducer and a long pause, the orphan was kept until\nthe end of the pause. It is now reset as TCP does, respecting\ntcp_retries2.\n\nNote for the backports: this patch is needed with the previous one, and\nbefore v6.15, tcp_rto_max() can be replaced by TCP_RTO_MAX.",
+                "severity": "HIGH",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el8"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146289",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146289",
+                    "https://git.kernel.org/stable/c/0d3e282cfc3542f17a6e5dc1726a3ceca358a90e"
+                ]
+            },
+            "CVE-2026-146294": {
+                "cve_id": "CVE-2026-146294",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nperf/core: Fix UAF from remove_on_exec with perf_event_open()\n\nperf_event_open() installs the event into the target context and then\ndrops the target's exec_update_lock before linking event->owner_entry\ninto current->perf_event_list. This leaves a window in which the\ntarget can exec() while the event is live in its context but not yet\non the owner's list.\n\nIf the event has attr.remove_on_exec set, perf_event_remove_on_exec()\ndetaches it in that window through perf_remove_from_owner(), which\ndoes list_del_init(&event->owner_entry) on the not-yet-linked entry\nand clears event->owner. perf_event_open() then continues and adds\nthe now ownerless event to current->perf_event_list:\n\n  CPU 0: perf_event_open()          CPU 1: target task exec()\n  ------------------------          -------------------------\n  perf_install_in_context(event)\n  event->owner = current\n  up_read(exec_update_lock)\n                                    down_write(exec_update_lock)\n                                    perf_event_remove_on_exec()\n                                      perf_remove_from_owner(event)\n                                        list_del_init(&event->owner_entry)\n                                        event->owner = NULL\n                                    up_write(exec_update_lock)\n  list_add_tail(&event->owner_entry,\n                &current->perf_event_list)\n\nWhen the event fd is closed, perf_release() sees event->owner == NULL,\nskips unlinking owner_entry and frees the event, leaving a dangling\nentry on the opener's perf_event_list. The next walk of that list,\ne.g. perf_event_exit_task() or PR_TASK_PERF_EVENTS_{EN,DIS}ABLE,\nis a use-after-free.\n\nFix this by linking the event into current->perf_event_list before\nreleasing exec_update_lock, so exec() cannot observe the event until\nit is fully published. Lock order is exec_update_lock ->\nperf_event_mutex, the same as perf_event_exit_task() called from\nexec, so no new dependency is introduced.",
+                "severity": "HIGH",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el8"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146294",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146294",
+                    "https://git.kernel.org/stable/c/11c77d21cc5b1822ab70b40f0a88535364141541"
+                ]
+            },
+            "CVE-2026-146296": {
+                "cve_id": "CVE-2026-146296",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nperf/core: Fix perf_pmu_register() sysfs race\n\nOnly expose the sysfs files after fully initializing the data they expose.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el8"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146296",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146296",
+                    "https://git.kernel.org/stable/c/00d8020312c2568bd94abad188fa0c54ad00c292"
+                ]
+            },
+            "CVE-2026-146297": {
+                "cve_id": "CVE-2026-146297",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nperf/core: Drop css refcount on perf_cgroup_ensure_storage() failure\n\nperf_cgroup_connect() takes a css refcount with\ncss_tryget_online_from_dir().  If perf_cgroup_ensure_storage() fails,\nthe function returns without dropping the refcount, so the css is\nnever freed and the cgroup cannot be released after rmdir.",
+                "severity": "LOW",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el8"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-146297",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146297",
+                    "https://git.kernel.org/stable/c/5637dd68129a35e0935eda7e7989a86e6d17ff52"
+                ]
+            },
             "CVE-2026-22976": {
                 "cve_id": "CVE-2026-22976",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
@@ -184700,6 +185600,24 @@
                     "https://access.redhat.com/security/cve/CVE-2026-23472",
                     "https://nvd.nist.gov/vuln/detail/CVE-2026-23472",
                     "https://git.kernel.org/stable/c/455ce986fa356ff43a43c0d363ba95fa152f21d5"
+                ]
+            },
+            "CVE-2026-23473": {
+                "cve_id": "CVE-2026-23473",
+                "title": "Rejected reason: This CVE ID has been rejected or withdrawn by it ...",
+                "description": "Rejected reason: This CVE ID has been rejected or withdrawn by its CVE Numbering Authority.",
+                "severity": "UNKNOWN",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el8"
+                    }
+                ],
+                "references": [
+                    "https://access.redhat.com/security/cve/CVE-2026-23473",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-23473",
+                    "https://git.kernel.org/stable/c/0f4ce79b8db7b040373fc664c8bc6c5fd74bd196"
                 ]
             },
             "CVE-2026-31392": {
@@ -215176,24 +216094,6 @@
                     "https://git.kernel.org/stable/c/007b87f6a7c38959ed79cf7d3fd7b3b4eb5f67fd"
                 ]
             },
-            "CVE-2026-98454": {
-                "cve_id": "CVE-2026-98454",
-                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
-                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nsmb: client: fix create context out-of-bounds reads\n\nsmb2_parse_contexts() validates the complete create-context area but\ndoes not limit each record to its Next field before dispatching it.  A\nmalformed chain can therefore expose bytes beyond the current context to\na handler.  The QFid handler also used a full response-structure cast\nalthough it only reads DiskFileId.\n\nThe SMB2/SMB3 lease parsers made the same layout assumption: they read\nLeaseState and LeaseFlags at canonical offsets rather than at\nDataOffset.  A valid non-canonical DataOffset could therefore yield\nunrelated in-bounds data, while a short DataLength was still accepted.\n\nLimit each context to its Next value, reject offsets before the context\nheader, and reject malformed chains.  Bound the name range by the current\ncontext and do not dispatch a known handler when DataLength is zero.  Read\nthe QFid DiskFileId only when the context data covers that field.  Parse the\nlease context from DataOffset and require DataLength to match the v1 or v2\nlease_context size used by ksmbd.  A size mismatch skips lease parsing\nwithout failing the open.",
-                "severity": "MEDIUM",
-                "status": "open",
-                "events": [
-                    {
-                        "introduced": "0",
-                        "identifier": "el8"
-                    }
-                ],
-                "references": [
-                    "https://access.redhat.com/security/cve/CVE-2026-98454",
-                    "https://nvd.nist.gov/vuln/detail/CVE-2026-98454",
-                    "https://git.kernel.org/stable/c/05a7fd80024ff32b9b40ab1478bb172eeab1c386"
-                ]
-            },
             "CVE-2026-98455": {
                 "cve_id": "CVE-2026-98455",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
@@ -223656,8 +224556,8 @@
             },
             "CVE-2026-99998": {
                 "cve_id": "CVE-2026-99998",
-                "title": "Title Not Available",
-                "description": "Description Not Available",
+                "title": "CVE-2026-99998",
+                "description": "A flaw was found in the Linux kernel's Apple Magic Mouse/Trackpad HID driver (hid-magicmouse). When the driver parses an input report that declares an embedded sub-report larger than the data actually received, a crafted report from a connected Magic Trackpad could cause an out-of-bounds read past the end of the report buffer. This could lead to a system crash (denial of service) or the disclosure of kernel memory.",
                 "severity": "MEDIUM",
                 "status": "open",
                 "events": [
