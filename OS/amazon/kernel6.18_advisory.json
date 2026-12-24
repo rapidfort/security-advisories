@@ -18084,6 +18084,474 @@
                     "https://git.kernel.org/stable/c/21a5f89c394196184a4c8007ee38e89a76615245"
                 ]
             },
+            "CVE-2026-157478": {
+                "cve_id": "CVE-2026-157478",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nsched/deadline: Clear stale rq->dl_server when core-sched replaces a pick\n\nWith core scheduling and the fair server, the forced-idle accounting\nwarns from an idle core:\n\n  WARNING: kernel/sched/core_sched.c:263 at __sched_core_account_forceidle+0x1d6/0x1f0, CPU#0: swapper/0/0\n\nThe core is in forced idle with no sibling running a task. The reason\nis a stale rq->dl_server causing the idle task to incorrectly be\nconsidered as carried by the deadline server. The idle task then wins\nover a runnable sibling task and the whole core is idle despite having\nrunnable tasks.\n\nThe timeline below describes the issue:\n\n  Setup. CPU0 and CPU1 are SMT siblings.\n  - CPU1 runs R, a SCHED_FIFO task with cookie X.\n  - CPU0 has C, a CFS task with no cookie, which has been starved.\n    So CPU0's fair server is due to step in.\n\n  t0, CPU0 picks for the core.\n  - pick_task(rq0) goes through the deadline class, which picks the\n    fair server, which picks C. As a side effect it sets\n    rq0->dl_server = &rq0->fair_server.\n  - pick_task(rq1) picks R.\n\n  t1, ranking. C->dl_server is only set once C is switched in, so C\n  ranks as CFS. R (RT) beats C (CFS), so the core cookie becomes X.\n\n  t2, matching. CPU0's pick C has cookie 0, not X, so it is replaced.\n  There is no cookie-X task on CPU0, so the replacement is idle, and\n  CPU0 is forced idle.\n  - The code sets rq0->core_pick = idle and rq0->core_dl_server = NULL.\n  - The bug: it leaves rq0->dl_server pointing at CPU0's fair server,\n    even though idle didn't come through any server.\n\n  t3, CPU0 switches. CPU0 is the selecting CPU, so next = idle, and\n  put_prev_set_next_task() hands the stale rq0->dl_server to it. Now\n  idle->dl_server is CPU0's fair server.\n\n  t4, C leaves. Load balancing moves C to another core, so CPU0 has\n  nothing runnable. The stale link stays on idle.\n\n  t5, the next core-wide selection (when CPU1 reschedules, say on a\n  wakeup).\n  - CPU0's pick is idle, and the ranking sees idle->dl_server set, so\n    it ranks idle as a deadline task.\n  - idle now beats R, and the core cookie becomes idle's cookie, 0.\n  - CPU1's R has cookie X, not 0, so CPU1 is forced idle.\n\n  t6, result. The whole core is idle. R is runnable but can't run, and\n  nothing runs on either CPU. That's the WARN in\n  __sched_core_account_forceidle(): forced idle with no sibling running\n  a task. It lasts until CPU0 goes through a full schedule that resets\n  its server link.\n\nWith this patch, step t2 also does rq0->dl_server = NULL. At t3 idle\ngets no server, and at t5 it ranks as plain idle, so R wins and keeps\nrunning on CPU1.",
+                "severity": "LOW",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ],
+                "references": [
+                    "https://explore.alas.aws.amazon.com/CVE-2026-157478.html",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-157478",
+                    "https://git.kernel.org/stable/c/687ee30a4551f9c9bea2edbffb592d2935f38d99"
+                ]
+            },
+            "CVE-2026-157480": {
+                "cve_id": "CVE-2026-157480",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nsched/core: Clear a stale rq->core_pick after dequeue\n\nA core-wide selection leaves the task chosen for each sibling in that\nsibling's rq->core_pick until pick_next_task() on the sibling consumes\nit. If the task is dequeued before the sibling consumes it, for example\nmigrated away, the pointer stays until the sibling's next\npick_next_task() overwrites it. Until then\n__sched_core_account_forceidle() keeps charging forced idle time to a\ntask that no longer runs there and, with schedstats enabled, to its\ncgroup, even after the task has exited.\n\nClear rq->core_pick and rq->core_dl_server in sched_core_dequeue() once\nthe pending pick is dequeued, and don't wait for pick_next_task() to\noverwrite them.",
+                "severity": "LOW",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ],
+                "references": [
+                    "https://explore.alas.aws.amazon.com/CVE-2026-157480.html",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-157480",
+                    "https://git.kernel.org/stable/c/0bffdeddf53bef2b27b5df29a9781461d4cc211f"
+                ]
+            },
+            "CVE-2026-157483": {
+                "cve_id": "CVE-2026-157483",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nbtrfs: fix loss of fsynced file after link into new dir and unlink\n\nIf we create a file, add a hard link to it in a new directory, remove\nits old name and then fsync the file through a file descriptor opened\nbefore the unlink, the file is gone after a power failure.  Example:\n\n  mkdir /mnt/A\n  fd = open(\"/mnt/A/foo\", O_CREAT | O_WRONLY)\n  mkdir /mnt/A/B\n  ln /mnt/A/foo /mnt/A/B/bar\n  unlink /mnt/A/foo\n  fsync(fd)\n  <power fail>\n\nAfter log replay, B and B/bar don't exist and the file is gone.\n\nThe fsync uses the file's dentry, which is still the unlinked A/foo.\nThe inode is new, so btrfs_log_all_parents() finds no parent in the\ncommit root, and log_all_new_ancestors() then takes the fast path for a\nsingle link.  That path walks up from the dentry's parent A and never\nlogs B.  On log replay the inode ref for B/bar is skipped because B\ndoesn't exist, and the inode ends up with no links.\n\nFix this by not taking the fast path when the inode had a link, unlink\nor rename in the current transaction.  The slow path finds the parents\nfrom the inode refs in the subvolume tree and logs B and A.  Also return\nearly for an inode with a link count of 0, which has no parents to log.\n\nThe problem is old, e.g., v7.1 has it.  It was hidden by a transaction\ncommit fallback between commit 0f24ea456ae1 (\"btrfs: tracepoints: add\ntrace event for btrfs_log_all_parents()\") and\ncommit 36f9aafa46f5 (\"btrfs: fix unnecessary transaction commit fallback\nfrom btrfs_log_all_parents()\").\n\nWith the fix, the file survives log replay.",
+                "severity": "LOW",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ],
+                "references": [
+                    "https://explore.alas.aws.amazon.com/CVE-2026-157483.html",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-157483",
+                    "https://git.kernel.org/stable/c/a35354402a298daf7ef8511bbb9b40ae0ae758df"
+                ]
+            },
+            "CVE-2026-157489": {
+                "cve_id": "CVE-2026-157489",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\next4: fix WARNING in ext4_journalled_invalidate_folio\n\nCall the ext4_wait_for_tail_page_commit() helper before\next4_truncate_failed_write() from ext4_journalled_write_end(),\nwhich avoids invalidating the folio while it is being committed.",
+                "severity": "LOW",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ],
+                "references": [
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-157489",
+                    "https://git.kernel.org/stable/c/263f338d312a7a57ce50591142e743e5782c628f",
+                    "https://git.kernel.org/stable/c/3dd6ba441aaa62a9d0db847be2e189f11bc9c9eb"
+                ]
+            },
+            "CVE-2026-157498": {
+                "cve_id": "CVE-2026-157498",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\next4: fix discard work use-after-free on failed mount\n\next4_put_super() shuts the journal down before it releases the mballoc\nstructures, but the failure unwind of __ext4_fill_super() runs the two\nsteps in the opposite order: failed_mount6 calls ext4_mb_release(),\nwhich flushes sbi->s_discard_work, and the journal is destroyed only\nlater, just above failed_mount3a.\n\nWith -o discard, that journal destroy re-arms the work after the flush:\next4_journal_destroy() calls ext4_force_commit(), and the commit\ncallback, registered once mballoc is initialized, queues s_discard_work\nwhenever the discard option is set, even with an empty freed-data list.\nA running transaction can be live at that point: replaying the orphan\nlist is the easiest way to get one, and the quota paths on\nfailed_mount8/failed_mount9 can leave one too. The final force commit\nis not necessarily a no-op.\n\nNothing drains s_discard_work after that point: failed_mount3 flushes\nonly s_sb_upd_work and the s_err_report timer, and ext4_fill_super()\nthen frees sbi with a plain kfree() through ext4_free_sbi(). If the\nsystem_dfl_wq worker is delayed across the rest of the unwind,\next4_discard_work() then accesses the freed sbi, first through\nsbi->s_sb and then while taking sbi->s_md_lock.\n\nThis is the pattern fixed for the s_err_report timer in commit\n0ce160c5bdb6 (\"ext4: fix timer use-after-free on failed mount\"):\nasync state armed after the unwind's last drain point.\n\nForce the commit at failed_mount6, before ext4_mb_release(), so that\nthe discard work its commit callback queues is normally already\npending when the flush_work() in ext4_mb_release() runs.\ndisable_work_sync() there then makes this airtight: it also drains an\ninstance the flush missed, and no later commit, including the force\ncommit inside the journal destroy further down the unwind, can\nrequeue the work. The journal destroy stays at its existing position.\n\nThis issue was found by an in-house static analysis tool.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ],
+                "references": [
+                    "https://explore.alas.aws.amazon.com/CVE-2026-157498.html",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-157498",
+                    "https://git.kernel.org/stable/c/0bb7d9bdb084072e5ac587b74db84fa40e50eafe"
+                ]
+            },
+            "CVE-2026-157509": {
+                "cve_id": "CVE-2026-157509",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nsched_ext: Don't allow unlocked kfuncs from ops.dump() and ops.init_cids()\n\nscx_kf_allow_flags[] grants SCX_KF_ALLOW_UNLOCKED to ops.dump(). This\nallows ops.dump() to call scx_bpf_dsq_move*(), scx_bpf_dsq_reenq_task(),\nand scx_bpf_select_cpu_*(). When no rq is locked, these kfuncs acquire\nrq, DSQ, and pi locks and may invoke nested SCX ops such as\nops.dequeue().\n\nscx_dump_state() runs ops.dump() with IRQs disabled under scx_dump_lock.\nCallers include the hardirq disable irq_work and SysRq-D. With\nSCX_KF_ALLOW_UNLOCKED, a debug dump can migrate tasks and run nested\nscheduler callbacks instead of only inspecting state. ops.dump_cpu() and\nops.dump_task() already deny these kfuncs. Remove SCX_KF_ALLOW_UNLOCKED\nfrom ops.dump().\n\nops.init_cids() runs before the cid tables are published and before the\narena pool and pshards are set up. Its only job is to finalize the cid\nlayout. SCX_KF_ALLOW_UNLOCKED also gave it scx_bpf_create_dsq(),\nscx_bpf_dsq_move*(), and scx_bpf_dsq_reenq_task(). Restrict\nops.init_cids() to SCX_KF_ALLOW_INIT_CIDS.\n\nNo in-tree scheduler calls these kfuncs from either op.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ],
+                "references": [
+                    "https://explore.alas.aws.amazon.com/CVE-2026-157509.html",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-157509",
+                    "https://git.kernel.org/stable/c/296cd3d0ec1cf5b680610a37d7dedaba4d618e41"
+                ]
+            },
+            "CVE-2026-157510": {
+                "cve_id": "CVE-2026-157510",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\njbd2: don't start a fast commit while the journal is marked empty\n\njbd2_journal_flush() checkpoints everything, and\njbd2_mark_journal_empty() then writes the journal superblock with\ns_start == 0 and the fast commit feature cleared. It sets JBD2_FLUSHED\nso that the next commit writes the log tail and the feature back, but\nonly jbd2_journal_commit_transaction() looks at that flag. A fast commit\nstarted before the next full commit writes its blocks while the\nsuperblock on disk still says the log is empty: jbd2_journal_recover()\nreturns at once and the fast commit is never replayed.\n\nOn ext4 with -O fast_commit this happens after ext4_freeze(), and after\na remount to read-only, which flushes the journal in\next4_mark_recovery_complete(), once the file system is read-write again.\nEXT4_IOC_CHECKPOINT and online resize flush it as well. An fsync that a\nfast commit handles after one of them is lost if the system crashes\nbefore the next full commit, which can be up to the commit interval\nlater:\n\n  mount -o commit=60 (-O fast_commit file system)\n  echo first > a; sync\n  fsfreeze -f; fsfreeze -u      # or: remount ro, then rw\n  write b; fsync b              # one fast commit, s_start still 0\n  crash (kill the VM), mount\n  b is missing\n\nRefuse to start a fast commit while JBD2_FLUSHED is set, as is already\ndone before the first full commit. ext4 then falls back to a full\ncommit, which writes the log tail, and the fast commits after it are\nrecovered again. fc_info counts the refused fast commit as ineligible,\nas it does for the existing check.",
+                "severity": "LOW",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ],
+                "references": [
+                    "https://explore.alas.aws.amazon.com/CVE-2026-157510.html",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-157510",
+                    "https://git.kernel.org/stable/c/43b52c0d2c25fa959a9e4f118b653513489d93e0"
+                ]
+            },
+            "CVE-2026-157532": {
+                "cve_id": "CVE-2026-157532",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nzonefs: check multiplication overflow in zonefs_fname_to_fno()\n\nThe change referenced by the Fixes tag added overflow checking for the\naddition used while converting a zone file name to a zone number.\n\nHowever, the digit value and decimal shift are still computed with\nunchecked signed long multiplications. For sufficiently long numeric\nnames, shift or digit can overflow before check_add_overflow() sees the\nvalue, leaving the parser with an already corrupted intermediate result.\n\nCheck the digit and shift multiplications as well. Only advance the shift\nwhen another digit remains, so valid boundary values are not rejected due\nto an unused final shift update.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ],
+                "references": [
+                    "https://explore.alas.aws.amazon.com/CVE-2026-157532.html",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-157532",
+                    "https://git.kernel.org/stable/c/0f78644639e94f9d08d3ac45e50be9fa07ab989f"
+                ]
+            },
+            "CVE-2026-157550": {
+                "cve_id": "CVE-2026-157550",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/vmwgfx: Fix NULL vs error pointer bug in vmw_prime_import_sg_table()\n\nThe vmw_prime_import_sg_table() function is expected to return error\npointers on error and not NULL.  Otherwise it leads to a NULL dereference\nin the caller drm_gem_prime_import_dev().\n\nPropagate the error code from vmw_bo_create().",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ],
+                "references": [
+                    "https://explore.alas.aws.amazon.com/CVE-2026-157550.html",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-157550",
+                    "https://git.kernel.org/stable/c/0ad32b30ddf60f1e3407f1da9e288fe5ecf9a1ba"
+                ]
+            },
+            "CVE-2026-157554": {
+                "cve_id": "CVE-2026-157554",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nnet: dcb: flush rewrite table on device unregister\n\nIn dcbnl_flush_dev(), which is called upon NETDEV_UNREGISTER for net\ndevices with dcbnl_ops, only entries in dcb_app_list matching\ndev->ifindex are freed. The entries in dcb_rewr_list added via\ndcb_setrewr() are not flushed.\n\nThis causes a memory leak of struct dcb_app_type nodes in dcb_rewr_list\nwhen a DCB-capable net device is unregistered, and leaves stale entries\nin the global rewrite table that could inappropriately match if another\nnet device later reuses the same ifindex.\n\nIterate over dcb_rewr_list in dcbnl_flush_dev() and remove and free all\nentries matching dev->ifindex, mirroring the cleanup performed for\ndcb_app_list.\n\nThis issue was found via LLM-assisted code review, confirmed by\nreproducing the leaked rewrite table entry upon netdevice unregistration\nin a User-Mode Linux (ARCH=um) environment, and verified in UML by\nconfirming that all rewrite table entries for the unregistered netdevice\nare flushed.",
+                "severity": "LOW",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ],
+                "references": [
+                    "https://explore.alas.aws.amazon.com/CVE-2026-157554.html",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-157554",
+                    "https://git.kernel.org/stable/c/0e1483e26e30847eb56a607b19720dd4a5bee540"
+                ]
+            },
+            "CVE-2026-157561": {
+                "cve_id": "CVE-2026-157561",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nipvs: do not create conns from packets with port 0\n\nWe should disallow normal connections with cport 0 to be\ncreated from packets by the scheduler (from clients) or\nby ip_vs_new_conn_out (from real servers) because later\nsuch traffic can not hit the connection due to the\nNO_CPORT requirement. As result, it can lead to duplicate\nconnection for every packet. Do the same for vport 0.",
+                "severity": "HIGH",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ],
+                "references": [
+                    "https://explore.alas.aws.amazon.com/CVE-2026-157561.html",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-157561",
+                    "https://git.kernel.org/stable/c/34731d58bf8cb689080686b9a0ac1a353145fe44"
+                ]
+            },
+            "CVE-2026-157565": {
+                "cve_id": "CVE-2026-157565",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nbpf: Use dedicated workqueue for freeing BPF programs\n\nBPF program freeing currently runs from the system workqueue. With BPF\nprogram pack allocations, freeing the last program in a pack can take\npack_mutex and call into execmem/vmalloc code to change page permissions.\nThat path may queue a vmalloc purge helper to the same CPU and wait for it\nto finish.\n\nIf enough other BPF program free workers are already active on that CPU,\nthey can all block on pack_mutex and consume the system workqueue active\nslots. The worker holding pack_mutex then waits for the vmalloc purge work,\nbut that purge work cannot run because the queue is full of pack_mutex\nwaiters:\n\n[   24.646667] INFO: task kworker/0:4:1291 blocked for more than 10 seconds.\n[   24.646669]       Not tainted 7.3.0-00001-gdeaa120a9b25-dirty #11\n[   24.646670] \"echo 0 > /proc/sys/kernel/hung_task_timeout_secs\" disables this message.\n[   24.646671] task:kworker/0:4     state:D stack:0     pid:1291  tgid:1291  ppid:2      task_flags:0x4208060 flags:0x00080000\n[   24.646675] Workqueue: events bpf_prog_free_deferred\n[   24.646678] Call Trace:\n[   24.646680]  <TASK>\n[   24.646686]  __schedule+0x5bc/0x1430\n[   24.646702]  schedule+0x3f/0x100\n[   24.646706]  schedule_timeout+0x106/0x110\n[   24.646711]  ? srso_alias_return_thunk+0x5/0xfbef5\n[   24.646713]  ? mark_held_locks+0x49/0x80\n[   24.646720]  ? srso_alias_return_thunk+0x5/0xfbef5\n[   24.646723]  ? lockdep_hardirqs_on_prepare+0xdc/0x190\n[   24.646726]  ? srso_alias_return_thunk+0x5/0xfbef5\n[   24.646732]  __wait_for_common+0xc1/0x1d0\n[   24.646735]  ? __pfx_schedule_timeout+0x10/0x10\n[   24.646748]  ? __flush_work+0x1f8/0x550\n[   24.646751]  __flush_work+0x309/0x550\n[   24.646759]  ? __pfx_wq_barrier_func+0x10/0x10\n[   24.646783]  __purge_vmap_area_lazy+0x3e4/0x440\n[   24.646796]  _vm_unmap_aliases+0x2d5/0x330\n[   24.646810]  change_page_attr_set_clr+0xb9/0x580\n[   24.646817]  ? srso_alias_return_thunk+0x5/0xfbef5\n[   24.646833]  set_memory_nx+0x3b/0x50\n[   24.646838]  __execmem_cache_free+0x35/0xb0\n[   24.646848]  execmem_free+0x98/0x160\n[   24.646864]  bpf_prog_pack_free+0x152/0x190\n[   24.646871]  bpf_jit_binary_pack_free+0x17/0x90\n[   24.646876]  bpf_jit_free+0x5e/0x130\n[   24.646882]  process_one_work+0x289/0x790\n[   24.646886]  ? srso_alias_return_thunk+0x5/0xfbef5\n[   24.646888]  ? srso_alias_return_thunk+0x5/0xfbef5\n[   24.646902]  worker_thread+0x1b3/0x370\n[   24.646908]  ? __pfx_worker_thread+0x10/0x10\n[   24.646911]  kthread+0xf7/0x130\n[   24.646914]  ? __pfx_kthread+0x10/0x10\n[   24.646920]  ret_from_fork+0x293/0x300\n[   24.646923]  ? __pfx_kthread+0x10/0x10\n[   24.646927]  ret_from_fork_asm+0x1a/0x30\n[   24.646947]  </TASK>\n\nMove deferred freeing of BPF programs, program images, and trampoline\nimages to a dedicated workqueue to avoid this deadlock.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ],
+                "references": [
+                    "https://explore.alas.aws.amazon.com/CVE-2026-157565.html",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-157565",
+                    "https://git.kernel.org/stable/c/2f2aedea06e7e088a1b81938ba41b6e911c642b2"
+                ]
+            },
+            "CVE-2026-157593": {
+                "cve_id": "CVE-2026-157593",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nbpf, sockmap: Subtract all dropped bytes from the return value\n\nWhen an sk_msg prog returns SK_DROP, tcp_bpf_send_verdict() frees the full\nmessage. It then subtracts tosend bytes from *copied, the return value of\nsendmsg(). But tosend is the number of bytes that the verdict applies to.\nAfter bpf_msg_apply_bytes() tosend can be less than the message size. Then\nsendmsg() reports dropped bytes as sent.\n\nSubtract the number of bytes that sk_msg_free() frees. After an error the\nSK_PASS branch already does this. The SK_REDIRECT branch does the same if\nthe message is not the cork. Nothing changes when tosend is equal to the\nmessage size. Otherwise sendmsg() now returns -EACCES if it sends nothing.",
+                "severity": "LOW",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ],
+                "references": [
+                    "https://explore.alas.aws.amazon.com/CVE-2026-157593.html",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-157593",
+                    "https://git.kernel.org/stable/c/16f75055769277461e998662f27c691288f98786"
+                ]
+            },
+            "CVE-2026-157594": {
+                "cve_id": "CVE-2026-157594",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nbpf, sockmap: Write sg.start when recvmsg() faults\n\n__sk_msg_recvmsg() copies an sk_msg to the user buffer and starts at\nsg.start. After a full copy of an element it calls put_page(), unless an\nskb owns the page. It handles 0 copied bytes as a fault. It writes the new\nsg.start after the loop, but not when copy_page_to_iter() faults.\n\n  element    0: length 0, put_page()   1: fault here   2: not copied\n  sg.start   ^ today                   ^ this patch\n\nEach subsequent call copies 0 bytes from element 0 and returns -EFAULT. The\nuser cannot read the rest of the data. sk_msg_free() starts at sg.start\ntoo. It calls put_page() for element 0 again and can free a page in use.\n\nWrite sg.start in the fault path too. The commit in the Fixes tag removed\nthis write. Do not write it for MSG_PEEK, which changes no element.",
+                "severity": "HIGH",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ],
+                "references": [
+                    "https://explore.alas.aws.amazon.com/CVE-2026-157594.html",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-157594",
+                    "https://git.kernel.org/stable/c/102b06117a3e7b0d274978b44110efedb3cc3468"
+                ]
+            },
+            "CVE-2026-157631": {
+                "cve_id": "CVE-2026-157631",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nice: lock VF config while changing its MSI-X vector count\n\nice_sriov_set_msix_vec_count() rebuilds the VF VSI and rewrites the VF\nqueue and interrupt mappings without vf->cfg_lock. The PCI core only\nmakes sure that no driver is bound to the VF, the PF can still reset the\nVF at the same time, e.g. from ndo_set_vf_mac() or ndo_set_vf_vlan().\nSuch a reset rebuilds the same VSI under vf->cfg_lock, and one rebuild\nfrees the VSI arrays that the other one still uses. Reproducer, with one\nVF that has no driver bound:\n\n  while :; do\n          ip link set $PF vf 0 mac 02:00:00:00:02:01\n          ip link set $PF vf 0 mac 02:00:00:00:02:02\n  done &\n  while :; do\n          echo 33 > /sys/bus/pci/devices/$VF/sriov_vf_msix_count\n          echo 17 > /sys/bus/pci/devices/$VF/sriov_vf_msix_count\n  done\n\nThe first MAC change already oopses, with RTNL held:\n\n  BUG: kernel NULL pointer dereference, address: 0000000000000000\n  RIP: 0010:ice_free_q_vector+0x16/0x140 [ice]\n  Call Trace:\n   ice_vsi_free_q_vectors+0x20/0x40 [ice]\n   ice_vsi_decfg+0x59/0xc0 [ice]\n   ice_reset_vf+0x38f/0x5a0 [ice]\n   __ice_set_vf_mac+0x10a/0x160 [ice]\n   do_setvfinfo+0x5d/0x450\n   do_setlink.constprop.0+0x57f/0xd20\n   rtnl_newlink+0x4a4/0x9b0\n\nTake vf->cfg_lock for the whole change, like the other paths that\nreconfigure a VF do. It nests in the device locks of the PF and the VF,\nwhich the PCI core holds here; the reset paths take vf->cfg_lock without\nany device lock.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ],
+                "references": [
+                    "https://explore.alas.aws.amazon.com/CVE-2026-157631.html",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-157631",
+                    "https://git.kernel.org/stable/c/3ce88c9ab2caa47497304451bcb34a00db43cb3b"
+                ]
+            },
+            "CVE-2026-157634": {
+                "cve_id": "CVE-2026-157634",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/i915/pmu: Use a delayed wakeref put in get_rc6()\n\nget_rc6() has the same runqueue lock deadlock as guc_engine_busyness():\nit is called from the PMU callbacks, which perf can invoke from the\nscheduler with the runqueue lock held, and intel_gt_pm_put_async() there\ncan wake a workqueue worker via try_to_wake_up().\n\nUse intel_gt_pm_put_delay() so the deferred put arms a timer instead.\n\nThe remaining async puts in atomic contexts (hrtimer, tasklet, irq_work,\nG2H handlers) cannot run with the runqueue lock held and are left alone.\n\n(cherry picked from commit a9526971515a68c56cdaa1076eb0d8ec4473def2)",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ],
+                "references": [
+                    "https://explore.alas.aws.amazon.com/CVE-2026-157634.html",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-157634",
+                    "https://git.kernel.org/stable/c/33edad17150c9ce8691f8d10e37f1765b51c3af4"
+                ]
+            },
+            "CVE-2026-157638": {
+                "cve_id": "CVE-2026-157638",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nipv4: do not trust ICMP-locked PMTU while forwarding\n\nCommit f87c10a8aa1e (\"ipv4: introduce ip_dst_mtu_maybe_forward and\nprotect forwarding path against pmtu spoofing\") made the forwarding\npath ignore path MTUs learned from ICMP, because they can be forged,\nand only honour an MTU the administrator locked on the route.\n\nCommit d52e5a7e7ca4 (\"ipv4: lock mtu in fnhe when received PMTU <\nnet.ipv4.route.min_pmtu\") made ICMP-learned values below min_pmtu\n\"locked\" as well, so the host stops setting DF on its own packets, and\nswitched ip_dst_mtu_maybe_forward() to ip_mtu_locked(). As a result the\nonly learned PMTU that forwarding still trusts is a value below\nmin_pmtu, which is the value an off-path attacker would pick.\n\nOne ICMP fragmentation-needed message sent to a router, quoting a UDP\npacket from the router to a destination D with an MTU below 552, makes\nthe router clamp to 552 every DF packet it forwards to D, for 600 s,\nrenewable. Hosts behind the router get frag-needed (mtu = 552) from\ntheir gateway, and DF traffic larger than that (for example QUIC, which\nneeds 1200 bytes) to D fails; their TCP MSS to D drops to 500. No socket\nhas to match the quoted packet: a quoted ICMP echo reply reaches\nipv4_update_pmtu() through icmp_err(), and a quoted UDP packet does so\nthrough udp_err_update_exception().\n\nWhile forwarding, trust only the administrative lock again, in both\nplaces the helper tests it; the 576-byte clamp for gateway routes\nfurther down must not apply to an ICMP-induced lock either. Local\ntraffic keeps the 2018 behaviour (no DF on its own packets).\n\nReproduced on 7.0.0-43-generic (Ubuntu 26.04) with network namespaces:\na NAT gateway with two inside hosts, an attacker that can reach only\nthe gateway's public address and D, and UDP 1200-byte payloads with\nIP_PMTUDISC_DO and IP_PMTUDISC_PROBE from both inside hosts: 0 of 3\ndelivered after one forged message with MTU 551 (3 runs); delivered\nafter a forged MTU of 1000 (unlocked) and with net.ipv4.route.min_pmtu=68\n(the same value stored unlocked). Quoting an echo reply instead of UDP\ngave the same result. The same worked from an inside host against a\ngateway whose input policy trusts its LAN. An independent reproduction\non a second VM with separately written scripts matched every case.\n\nTested on v7.4-rc1 in QEMU with the same setup: unpatched, one forged\nMTU 551 left 0 of 3 DF datagrams delivered from each inside host; with\nthis patch the exception is still stored (\"mtu lock 552\") but forwarded\ntraffic is unaffected (3 of 3, ping -M do 1400 passes), and the\nrouter's own output still honours the stored PMTU. Built with W=1\n(ip_forward.o, ip_output.o) without warnings.\n\nThe netfilter flowtable uses the same helper and is covered by this\nchange. IPVS (dst_mtu() in ip_vs_xmit.c) and ipmr have their own MTU\nlogic and are not changed here. A reproducer is available on request.\n\nThis issue was found and the fix written with AI assistance.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ],
+                "references": [
+                    "https://explore.alas.aws.amazon.com/CVE-2026-157638.html",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-157638",
+                    "https://git.kernel.org/stable/c/218a30a6f70fe93e247c6802287965f77c1d76e8"
+                ]
+            },
+            "CVE-2026-157642": {
+                "cve_id": "CVE-2026-157642",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nnetfilter: nf_conntrack_reasm: do not set transport header to fragment header\n\nnf_ct_frag6_reasm() resets the transport header to the fragment header,\nthis is confusing the stack in case an IPv6 extension header precedes\nthe fragment header.\n\nDo not use the transport header when dealing with fragments, simply\nadjust the transport header after the frag_hdr is removed on reassembly\nif it was set.\n\nHeavily based on patch by Ryosuke Iwahashi.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ],
+                "references": [
+                    "https://explore.alas.aws.amazon.com/CVE-2026-157642.html",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-157642",
+                    "https://git.kernel.org/stable/c/3a1ec21f0975c1e2486bf83d88cc962ce93b01b8"
+                ]
+            },
+            "CVE-2026-157656": {
+                "cve_id": "CVE-2026-157656",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nip_gre: clear the optional GRE fields in ipgre_header()\n\nipgre_header() pushes the outer IPv4 header and t->hlen bytes of GRE\nheader, but fills in only the IPv4 header and the base GRE header. When\nthe tunnel sends a checksum, a key or a sequence number, those fields\nkeep whatever was in the skb's headroom, and a packet socket bound to\nthe device copies them to user space.\n\nClear the whole header before filling it in.",
+                "severity": "LOW",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ],
+                "references": [
+                    "https://explore.alas.aws.amazon.com/CVE-2026-157656.html",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-157656",
+                    "https://git.kernel.org/stable/c/103ee2032d3a987e1414459e798629e9b6d5b20a"
+                ]
+            },
+            "CVE-2026-157658": {
+                "cve_id": "CVE-2026-157658",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nuprobes: avoid postponing return-probe SRCU lease expiration\n\nprepare_uretprobe() reprograms the per-task return-instance timer on every\nsuccessfully installed return probe. If a traced outer function remains\nactive while nested traced calls arrive more frequently than the timeout,\nthe shared timer keeps moving forward and the outer instance can hold its\nSRCU read-side lease indefinitely. This delays unrelated synchronous uprobe\nunregister operations that wait for the same SRCU grace period.\n\nKeep the first pending expiry by arming the per-task timer only when it is\nnot pending. prepare_uretprobe() is the only rearming producer for the\ncurrent task's timer. Order return-instance publication before the pending\ncheck, and order the timer core's detach before the callback reads the\nreturn-instance list. These full barriers prevent both sides from missing\nan instance at the expiry boundary.",
+                "severity": "LOW",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ],
+                "references": [
+                    "https://explore.alas.aws.amazon.com/CVE-2026-157658.html",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-157658",
+                    "https://git.kernel.org/stable/c/27a9c6782cdd08859cf800432a2f2c06cea91019"
+                ]
+            },
+            "CVE-2026-157661": {
+                "cve_id": "CVE-2026-157661",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ntcp: Pass inet_sdif() to __inet_lookup_established() in tcp_v4_err().\n\ntcp_v4_err() passes 0 sdif to __inet_lookup_established().\n\nSo, ICMP error coming from VRF can be leaked to a socket not\nbound to the device.\n\nFor example, this test fails at the last assert because the\nsocket receives ICMP error:\n\n  --ip_version=ipv4\n   0 socket(..., SOCK_STREAM|SOCK_NONBLOCK, IPPROTO_TCP) = 3\n  +0 connect(3, ..., ...) = -1 EINPROGRESS (Operation now in progress)\n  +0 > S 0:0(0) <...>\n  +0 `ip link add vrf0 type vrf table 10`\n  +0 `ip link set vrf0 up`\n  +0 `ip link set dev tun0 master vrf0`\n  +0 `ip route add 192.0.2.0/24 dev tun0 table 10`\n  +0 < icmp unreachable port_unreachable [0:0(0)]\n  +0 %{ assert tcpi_state == TCP_SYN_SENT, tcpi_state }%\n\nLet's pass inet_sdif() to __inet_lookup_established().",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ],
+                "references": [
+                    "https://explore.alas.aws.amazon.com/CVE-2026-157661.html",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-157661",
+                    "https://git.kernel.org/stable/c/5387cd172df8d2a08e3b16d016b4fd4098f3b8c7"
+                ]
+            },
+            "CVE-2026-157664": {
+                "cve_id": "CVE-2026-157664",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ntcp: Don't bypass GTSM check for reqsk in tcp_v[46]_err().\n\nSince cited commits moved up TCP_NEW_SYN_RECV handling in\ntcp_v4_err() and tcp_v6_err(), ICMP messages bypass IP_MINTTL\nand IPV6_MINHOPCOUNT checks.\n\nThe minimal repro is:\n\n  --ip_version=ipv6\n   0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3\n  +0 setsockopt(3, SOL_IPV6, 73, [255], 4) = 0\n  +0 bind(3, ..., ...) = 0\n  +0 listen(3, 10) = 0\n  +0 < (ttl 255) S 0:0(0) win 65535 <mss 1440,nop,nop,sackOK>\n  +0 > S. 0:0(0) ack 1 <mss 1440,nop,nop,sackOK>\n  +0 < (ttl 1) icmp unreachable port_unreachable [0:0(0)]\n  +0 < (ttl 255) . 1:1(0) ack 1 win 65535\n  +0 fcntl(3, F_SETFL, O_RDWR|O_NONBLOCK) = 0\n  +0 accept(3, ..., ...) = 4\n  +0 %{assert tcpi_state == TCP_ESTABLISHED}%\n\nLet's restore IP_MINTTL/IPV6_MINHOPCOUNT for reqsk in\ntcp_v[46]_err().",
+                "severity": "LOW",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ],
+                "references": [
+                    "https://explore.alas.aws.amazon.com/CVE-2026-157664.html",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-157664",
+                    "https://git.kernel.org/stable/c/0c3e8115f42651f28c3d427e433ea7b356de939c"
+                ]
+            },
+            "CVE-2026-157675": {
+                "cve_id": "CVE-2026-157675",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nipv4: keep scanning the leaf when a nexthop object is unusable\n\nWith veth1 on 172.16.1.0/24 and veth3 on 172.16.2.0/24:\n\n  # ip nexthop add id 12 via 172.16.1.2 dev veth1\n  # ip route add 10.0.0.0/24 nhid 12\n  # ip route add 10.0.0.0/16 via 172.16.2.2 dev veth3\n  # ip route get fibmatch 10.0.0.1 oif veth3\n  RTNETLINK answers: No route to host\n\nWhen the /24's nexthop object has no path on veth3, fib_table_lookup()\nbacktracks past the /16 in the same leaf. A socket bound to veth3 then\nARPs for the destination instead of the gateway. Fix this by trying the\nnext alias in the same leaf. The lookup already does this when no\ninline nexthop is usable.",
+                "severity": "LOW",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ],
+                "references": [
+                    "https://explore.alas.aws.amazon.com/CVE-2026-157675.html",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-157675",
+                    "https://git.kernel.org/stable/c/66ff72a1cbb9fb8d5c24b1a7d79267ffa464dd1d"
+                ]
+            },
+            "CVE-2026-157678": {
+                "cve_id": "CVE-2026-157678",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nxhci: check for halted host before accessing virt devices in xhci_check_args()\n\nxhci_resume() may halt and reset xHC. It then frees all virt devices\nwithout holding xhci->lock, before the host is reinitialized and\nstarted again.\n\nxhci_check_args() reads xhci->devs[udev->slot_id], and only checks\nfor a halted host after it has dereferenced the virt device.\n\nIf an URB is submitted while the virt devices are freed, this can lead\nto a NULL pointer dereference, or a use-after-free of a virt device\nwhose rings and contexts were already freed.\n\nThis is possible during runtime resume. Userspace can allow a device\nopened via usbfs to runtime suspend with USBDEVFS_ALLOW_SUSPEND, and\nstill submit URBs to it.\n\nCheck for a halted host first in xhci_check_args(). XHCI_STATE_HALTED is\nset under xhci->lock by xhci_halt() before the virt devices are freed,\nand cleared only when xhci_start() starts the host again.",
+                "severity": "MEDIUM",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ],
+                "references": [
+                    "https://explore.alas.aws.amazon.com/CVE-2026-157678.html",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-157678",
+                    "https://git.kernel.org/stable/c/4e364afe1837d06b73506edcb956009ef7e63949"
+                ]
+            },
+            "CVE-2026-157690": {
+                "cve_id": "CVE-2026-157690",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nworkqueue: Fix drain_workqueue() missing work items chained across pwqs\n\ndrain_workqueue() flushes the workqueue, then checks each pwq under its\npool's lock and returns once a pass finds every pwq empty. Only chained\nqueueing is allowed meanwhile, and a chained work item can land on a pwq\nother than the one the queueing work item is executing on. The pass misses\nit when:\n\n1. The pass finds pwq A empty.\n2. A work item executing on pwq B queues a work item on pwq A.\n3. The work item on pwq B finishes.\n4. The pass finds pwq B empty.\n\ndrain_workqueue() returns with the work item on pwq A pending, and\ndestroy_workqueue() can then trip WARN_ON(pwq_busy()) and leak the\nworkqueue.\n\nAdd pwq->nr_started, which counts the work items a pwq has started\nexecuting, and check the pwqs twice after each flush. The drain is complete\nonly if both passes find every pwq empty and no work item started in\nbetween. The counter is updated and read under pool->lock, and the queueing\npath is not touched.\n\nVerified with reproducers of both shapes: self-requeueing work items on an\nunbound workqueue and chained queue_work_on() of another work item on a\nper-cpu workqueue.",
+                "severity": "LOW",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ],
+                "references": [
+                    "https://explore.alas.aws.amazon.com/CVE-2026-157690.html",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-157690",
+                    "https://git.kernel.org/stable/c/0fc6bbeba1aa99974607ecd7b31006032e0948d4"
+                ]
+            },
+            "CVE-2026-157691": {
+                "cve_id": "CVE-2026-157691",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nKVM: x86/mmu: Reload MMU on *every* page pre-fault attempt/iteration\n\nReload the MMU (which is a nop if the MMU doesn't need to be reloaded) on\nevery attempt to pre-fault a guest page, i.e. when the page fault path\nsignals that the caller should retry.  If the synchronize_srcu_expedited()\nin kvm_invalidate_memslot() completes before kvm_vcpu_pre_fault_memory()\ngrabs SRCU, but kvm_mmu_reload() in the pre-fault path completes before\nkvm_invalidate_memslot() triggers x86's \"fast zap all\", then the pre-fault\ntask will reach kvm_tdp_page_prefault() with an invalid root.\n\nAttempting to fault-in memory with an invalid root ultimately puts\nkvm_tdp_page_prefault() into an infinite (breakable) retry loop, which\nmanifests most obviously as a hang in the pre_fault_memory_test selftest,\nbut also eventually causes RCU (SRCU?) to complain.\n\n  INFO: rcu_tasks detected stalls on tasks:\n  000000000cda47bd: .. nvcsw: 6/6 holdout: 1 idle_cpu: -1/25\n  task:pre_fault_memor state:R  running task     stack:12696\n  pid:95588 tgid:95588 ppid:95584  task_flags:0x400000 flags:0x00080801\n  Call Trace:\n   <TASK>\n   lock_release+0x4e/0x320\n   __get_user_pages+0x546/0xcd0\n   up_read+0x1b/0x30\n   get_user_pages_unlocked+0xee/0x350\n   hva_to_pfn+0xd3/0x3d0 [kvm]\n   lock_release+0x4e/0x320\n   xa_load+0x5c/0x170\n   xa_load+0x14c/0x170\n   __kvm_faultin_pfn+0xd9/0x130 [kvm]\n   lock_acquire+0x65/0x2b0\n   lock_release+0x4e/0x320\n   kvm_mmu_faultin_pfn+0x1e1/0x690 [kvm]\n   gup_fast_fallback+0x63e/0xdf0\n   kvm_tdp_page_fault+0xeb/0x140 [kvm]\n   kvm_mmu_do_page_fault+0x12e/0x200 [kvm]\n   kvm_arch_vcpu_pre_fault_memory+0x16e/0x200 [kvm]\n   kvm_vcpu_pre_fault_memory+0xc1/0x1f0 [kvm]\n   kvm_vcpu_pre_fault_memory+0x116/0x1f0 [kvm]\n   kvm_vcpu_ioctl+0x3a4/0x6b0 [kvm]\n   clockevents_program_event+0x5d/0x170\n   __se_sys_ioctl+0x6d/0xb0\n   entry_SYSCALL_64_after_hwframe+0x4b/0x53\n   do_syscall_64+0x10a/0x480\n   __irq_exit_rcu+0x8e/0x140\n   entry_SYSCALL_64_after_hwframe+0x4b/0x53\n   </TASK>",
+                "severity": "LOW",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "amzn2023"
+                    }
+                ],
+                "references": [
+                    "https://explore.alas.aws.amazon.com/CVE-2026-157691.html",
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-157691",
+                    "https://git.kernel.org/stable/c/1fc132aabc3980928c79ab8283b88286214d5791"
+                ]
+            },
             "CVE-2026-23239": {
                 "cve_id": "CVE-2026-23239",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
