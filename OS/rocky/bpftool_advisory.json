@@ -72938,6 +72938,24 @@
                     "https://git.kernel.org/stable/c/11f186f4d3138575ed0a1a4bf9a4974b92fbef1a"
                 ]
             },
+            "CVE-2026-146388": {
+                "cve_id": "CVE-2026-146388",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ntun: clear the socket file pointer on release to fix a struct file UAF\n\ntun_chr_open() stores the file in the socket embedded in the tun_file,\nand nothing clears it when the file is released. A packet written to\nthe fd is charged to that socket and keeps it alive, so the socket can\noutlive the file. For a packet that is still in the stack after\nclose(), sk->sk_socket->file points to a freed struct file.\n\nxt_owner, nft_meta, nfnetlink_log, nfnetlink_queue, nf_log_syslog and\ncls_flow follow that pointer to read file->f_cred, a use-after-free:\n\n  BUG: KASAN: slab-use-after-free in __nfqnl_enqueue_packet+0x33d0/0x38c0\n  Read of size 8 at addr ff11000010d09930 by task tun_nfqueue_uaf/270\n\nAn unprivileged user can trigger this from a user and network\nnamespace, by queueing the frames of a bridged tun device (IFF_TAP) to\nnfnetlink_queue with NFQA_CFG_F_UID_GID, closing the fd and requeueing\na frame with NF_REPEAT. nfnetlink_queue reports the fsuid and fsgid it\nfinds through f_cred, so once the freed memory has been reused for data\nthe user controls, f_cred is an address of the user's choosing and the\neight bytes stored there are returned: an arbitrary kernel memory read.\n\n__tun_detach() used to clear the pointer. Commit 66d1b9263a37 (\"tun:\ndon't zeroize sock->file on detach\") removed that in favour of\nsock_release(), which already skipped the tun socket by then and which\ntun no longer calls.\n\nFix this by clearing the pointer in tun_chr_close(), as\n__sock_release() does for other sockets. vhost-net also uses the\npointer, but only while it holds a reference to the file.\n\nTrees before v7.1 need the clear to be done under sk_callback_lock,\nwhich the netfilter readers still take there.",
+                "severity": "HIGH",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146388",
+                    "https://git.kernel.org/stable/c/14eed1b19c6680dd9c8f6d8db5092a5fdeacb123",
+                    "https://git.kernel.org/stable/c/2857c57c0c3c4ee643826969d4928681e22f60fa"
+                ]
+            },
             "CVE-2026-146395": {
                 "cve_id": "CVE-2026-146395",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
@@ -73062,6 +73080,24 @@
                     "https://access.redhat.com/security/cve/CVE-2026-157388",
                     "https://nvd.nist.gov/vuln/detail/CVE-2026-157388",
                     "https://git.kernel.org/stable/c/1d54c8ddb6669ffc9136e87ce03129f90df3cf9f"
+                ]
+            },
+            "CVE-2026-157425": {
+                "cve_id": "CVE-2026-157425",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nscsi: target: iscsi: Queue login_work under sk_callback_lock\n\niscsi_target_sk_state_change() drops sk_callback_lock before queueing\nconn->login_work:\n\n\twrite_unlock_bh(&sk->sk_callback_lock);\n\torig_state_change(sk);\n\tif (!state)\n\t\tschedule_delayed_work(&conn->login_work, 0);\n\nRacing this, iscsi_target_do_login_rx() can take its err: path, which\nrestores the socket callbacks, calls cancel_delayed_work() and then frees\nconn. The cancel does not help: the callback read conn from\nsk->sk_user_data before the unlock, so clearing it changes nothing, and\ncancel_delayed_work() cannot cancel a queueing that has not happened\nyet. Nor can the err: path wait for it, being itself login_work.\n\nThe callback can therefore queue login_work after the cancel has run, and\nconn is freed with that work still linked on a worker pool's list.  The\ncore then unlinks it, reading the list pointers out of the freed object and\nwriting through them:\n\n  BUG: KASAN: slab-use-after-free in __list_del_entry_valid_or_report\n  Read of size 8 at addr ffff88800d94c440 by task kworker/1:2/32\n  Call Trace:\n   move_linked_works+0xa7/0x2a0\n   assign_work+0x168/0x3c0\n   worker_thread+0x3f2/0xd10\n  Freed by task 32:\n   kfree+0x179/0x530\n   iscsi_target_do_login_rx+0x3b7/0x7e0\n  Last potentially related work creation:\n   queue_delayed_work_on+0x80/0x90\n   tcp_fin+0x238/0x470\n\nCONFIG_DEBUG_LIST catches it there; without it the unlink proceeds.\n\nThe window is a couple of microseconds against an idle target, but it\nwidens to milliseconds while many logins are in flight. An unauthenticated\ninitiator looping logins against 64 portals faulted an unmodified 6.12.117\nonce in 19577 attempts, on a stock config with no sanitizers, that time\ninside iscsi_target_do_login_rx() itself: conn->tpg read back as NULL from\nthe freed conn, and tpg_state_lock is at offset 0x1c. An unprivileged local\nuser reaching the portal on loopback hits it far more often, about once per\n258 attempts.\n\nEither path oopses in a kworker. With panic_on_oops set the machine goes\ndown with it. No credentials are needed: the race is in login negotiation,\nso any host able to reach the portal can trigger it.\n\niscsi_target_sk_data_ready() already queues login_work while holding\nsk_callback_lock. Doing the same here makes the read of conn and the\nqueueing atomic against iscsi_target_restore_sock_callbacks(), which clears\nsk->sk_user_data under the same lock. Either the work is queued first and\nthe following cancel_delayed_work() finds it, or the clear happens first\nand the callback returns at the !conn check without\nqueueing. orig_state_change() is still called after the unlock.\n\nWith the patch applied that local reproducer makes 11212 attempts without a\nfault.",
+                "severity": "HIGH",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el9"
+                    }
+                ],
+                "references": [
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-157425",
+                    "https://git.kernel.org/stable/c/13cd6c6a616fbdea1260536f58af8b9e34b98921",
+                    "https://git.kernel.org/stable/c/1b495c4bf5e65c1707a1b789b382599e91f3ba33"
                 ]
             },
             "CVE-2026-157451": {
@@ -184198,6 +184234,24 @@
                     "https://git.kernel.org/stable/c/09a84430061d5f4cd546de77913ba2881926529a"
                 ]
             },
+            "CVE-2026-146388": {
+                "cve_id": "CVE-2026-146388",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ntun: clear the socket file pointer on release to fix a struct file UAF\n\ntun_chr_open() stores the file in the socket embedded in the tun_file,\nand nothing clears it when the file is released. A packet written to\nthe fd is charged to that socket and keeps it alive, so the socket can\noutlive the file. For a packet that is still in the stack after\nclose(), sk->sk_socket->file points to a freed struct file.\n\nxt_owner, nft_meta, nfnetlink_log, nfnetlink_queue, nf_log_syslog and\ncls_flow follow that pointer to read file->f_cred, a use-after-free:\n\n  BUG: KASAN: slab-use-after-free in __nfqnl_enqueue_packet+0x33d0/0x38c0\n  Read of size 8 at addr ff11000010d09930 by task tun_nfqueue_uaf/270\n\nAn unprivileged user can trigger this from a user and network\nnamespace, by queueing the frames of a bridged tun device (IFF_TAP) to\nnfnetlink_queue with NFQA_CFG_F_UID_GID, closing the fd and requeueing\na frame with NF_REPEAT. nfnetlink_queue reports the fsuid and fsgid it\nfinds through f_cred, so once the freed memory has been reused for data\nthe user controls, f_cred is an address of the user's choosing and the\neight bytes stored there are returned: an arbitrary kernel memory read.\n\n__tun_detach() used to clear the pointer. Commit 66d1b9263a37 (\"tun:\ndon't zeroize sock->file on detach\") removed that in favour of\nsock_release(), which already skipped the tun socket by then and which\ntun no longer calls.\n\nFix this by clearing the pointer in tun_chr_close(), as\n__sock_release() does for other sockets. vhost-net also uses the\npointer, but only while it holds a reference to the file.\n\nTrees before v7.1 need the clear to be done under sk_callback_lock,\nwhich the netfilter readers still take there.",
+                "severity": "HIGH",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el8"
+                    }
+                ],
+                "references": [
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-146388",
+                    "https://git.kernel.org/stable/c/14eed1b19c6680dd9c8f6d8db5092a5fdeacb123",
+                    "https://git.kernel.org/stable/c/2857c57c0c3c4ee643826969d4928681e22f60fa"
+                ]
+            },
             "CVE-2026-146395": {
                 "cve_id": "CVE-2026-146395",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
@@ -184322,6 +184376,24 @@
                     "https://access.redhat.com/security/cve/CVE-2026-157388",
                     "https://nvd.nist.gov/vuln/detail/CVE-2026-157388",
                     "https://git.kernel.org/stable/c/1d54c8ddb6669ffc9136e87ce03129f90df3cf9f"
+                ]
+            },
+            "CVE-2026-157425": {
+                "cve_id": "CVE-2026-157425",
+                "title": "In the Linux kernel, the following vulnerability has been resolve ...",
+                "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nscsi: target: iscsi: Queue login_work under sk_callback_lock\n\niscsi_target_sk_state_change() drops sk_callback_lock before queueing\nconn->login_work:\n\n\twrite_unlock_bh(&sk->sk_callback_lock);\n\torig_state_change(sk);\n\tif (!state)\n\t\tschedule_delayed_work(&conn->login_work, 0);\n\nRacing this, iscsi_target_do_login_rx() can take its err: path, which\nrestores the socket callbacks, calls cancel_delayed_work() and then frees\nconn. The cancel does not help: the callback read conn from\nsk->sk_user_data before the unlock, so clearing it changes nothing, and\ncancel_delayed_work() cannot cancel a queueing that has not happened\nyet. Nor can the err: path wait for it, being itself login_work.\n\nThe callback can therefore queue login_work after the cancel has run, and\nconn is freed with that work still linked on a worker pool's list.  The\ncore then unlinks it, reading the list pointers out of the freed object and\nwriting through them:\n\n  BUG: KASAN: slab-use-after-free in __list_del_entry_valid_or_report\n  Read of size 8 at addr ffff88800d94c440 by task kworker/1:2/32\n  Call Trace:\n   move_linked_works+0xa7/0x2a0\n   assign_work+0x168/0x3c0\n   worker_thread+0x3f2/0xd10\n  Freed by task 32:\n   kfree+0x179/0x530\n   iscsi_target_do_login_rx+0x3b7/0x7e0\n  Last potentially related work creation:\n   queue_delayed_work_on+0x80/0x90\n   tcp_fin+0x238/0x470\n\nCONFIG_DEBUG_LIST catches it there; without it the unlink proceeds.\n\nThe window is a couple of microseconds against an idle target, but it\nwidens to milliseconds while many logins are in flight. An unauthenticated\ninitiator looping logins against 64 portals faulted an unmodified 6.12.117\nonce in 19577 attempts, on a stock config with no sanitizers, that time\ninside iscsi_target_do_login_rx() itself: conn->tpg read back as NULL from\nthe freed conn, and tpg_state_lock is at offset 0x1c. An unprivileged local\nuser reaching the portal on loopback hits it far more often, about once per\n258 attempts.\n\nEither path oopses in a kworker. With panic_on_oops set the machine goes\ndown with it. No credentials are needed: the race is in login negotiation,\nso any host able to reach the portal can trigger it.\n\niscsi_target_sk_data_ready() already queues login_work while holding\nsk_callback_lock. Doing the same here makes the read of conn and the\nqueueing atomic against iscsi_target_restore_sock_callbacks(), which clears\nsk->sk_user_data under the same lock. Either the work is queued first and\nthe following cancel_delayed_work() finds it, or the clear happens first\nand the callback returns at the !conn check without\nqueueing. orig_state_change() is still called after the unlock.\n\nWith the patch applied that local reproducer makes 11212 attempts without a\nfault.",
+                "severity": "HIGH",
+                "status": "open",
+                "events": [
+                    {
+                        "introduced": "0",
+                        "identifier": "el8"
+                    }
+                ],
+                "references": [
+                    "https://nvd.nist.gov/vuln/detail/CVE-2026-157425",
+                    "https://git.kernel.org/stable/c/13cd6c6a616fbdea1260536f58af8b9e34b98921",
+                    "https://git.kernel.org/stable/c/1b495c4bf5e65c1707a1b789b382599e91f3ba33"
                 ]
             },
             "CVE-2026-157451": {
