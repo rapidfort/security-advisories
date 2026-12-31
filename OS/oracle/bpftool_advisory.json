@@ -91292,7 +91292,7 @@
                 "cve_id": "CVE-2026-157363",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/xe/vm: restore userptr invalidations on VMA op unwind\n\nWhen xe_vma_op_commit() commits DRM_GPUVA_OP_UNMAP or\nDRM_GPUVA_OP_REMAP, prep_vma_destroy() sets XE_VMA_DESTROYED while the\nold VMA's GPU page tables remain live. If a subsequent step fails and\nunwinds (for example splitting a userptr VMA where new_vma() fails, or a\nlater op in an array of binds failing), a concurrent MMU notifier\ninvalidation is lost on non-fault-mode VMs:\n\n  CPU0 (VM_BIND / MADVISE)            CPU1 (MMU notifier)\n  ------------------------            -------------------\n  down_write(&vm->lock)\n  xe_vma_op_commit()\n    prep_vma_destroy(vma)\n      flags |= XE_VMA_DESTROYED\n  ...\n  /* later step fails */\n                                      xe_vma_userptr_invalidate_start()\n                                        down_write(&notifier_lock)\n                                        mmu_interval_set_seq()\n                                        /* XE_VMA_DESTROYED set: skips\n                                         * vm->userptr.invalidated\n                                         */\n                                        drm_gpusvm_unmap_pages()\n                                        up_write(&notifier_lock)\n  xe_vma_op_unwind()\n    flags &= ~XE_VMA_DESTROYED\n    xe_vm_insert_vma(vm, vma)\n  up_write(&vm->lock)\n\nOnce vm->lock is dropped, the VMA remains in the VM with live GPU PTEs\npointing at unmapped pages, while neither exec nor the rebind worker\nknows to repin and rebind it.\n\nAdd unprep_vma_destroy() to check xe_vma_userptr_check_repin() while\nclearing XE_VMA_DESTROYED under the notifier lock and queue invalidated\nnon-fault-mode userptr VMAs onto vm->userptr.invalidated.\n\n(cherry picked from commit a26465d2077e8a92e1bda9823e2957d8bf10a9d9)",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "open",
                 "events": [
                     {
@@ -91382,7 +91382,7 @@
                 "cve_id": "CVE-2026-157373",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/i915: Reject relocation writes to RO userptr\n\nRead-only userptr BOs shouldn't be allowed to have relocation\naddresses written back to them. Enforce that.\n\nThe relocation slow path where this could have happened has been\nin place, reverted and then re-introduced. GPU relocations path\nprotected against this via ppGTT flags was also reverted at point.\n\nThere's no legimate use-case for this, so instead of trying to track\nwhich kernel versions were impacted and which not, just outright\nreject with EFAULT on all kernels with RO userptr support.\n\n(cherry picked from commit 52d8717d2afd46db583674b1743797f9ddfc5e95)",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "open",
                 "events": [
                     {
@@ -91418,7 +91418,7 @@
                 "cve_id": "CVE-2026-157377",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/amdkfd: lock event_mutex while counting events for CRIU\n\ncriu_get_process_object_info() holds p->mutex while counting events\nin p->event_idr. Event creation and destruction use p->event_mutex,\nso the event IDR can change during the walk. If an event is removed,\nthe walk can access a freed IDR node.\n\nHold p->event_mutex while counting events.\nkfd_criu_checkpoint_events() uses the same lock when walking the\nevent IDR. Event creation and destruction do not acquire p->mutex,\nso taking p->event_mutex while holding p->mutex preserves the lock\norder.\n\n(cherry picked from commit 536ea8eacb157e1b8d37b09f80e3ea5ac7a711b7)",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "open",
                 "events": [
                     {
@@ -91436,7 +91436,7 @@
                 "cve_id": "CVE-2026-157378",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/amdkfd: invalidate destroyed events and track all active waiters\n\nFix two event-destruction lifetime issues:\n\n1. RCU readers can access kfd_events after they have been destroyed.\n   Remove the event from p->event_idr first, mark ev->type with an\n   internal KFD_EVENT_TYPE_INVALID state under ev->lock, and check the\n   event type under ev->lock across the RCU signaling paths via a\n   spin_lock_event_type() helper (and in set_event_from_interrupt(),\n   returning false so partial-ID interrupts fall back to the full scan).\n\n2. ev->wq.head does not track all waiters referencing an event, because\n   waiters with satisfied conditions are never queued on ev->wq and\n   others are auto-removed when woken.  Track all active waiters on a\n   separate ev->waiters list so destroy_event() clears every stale\n   waiter->event pointer and wakes any wait_for_all task still sleeping\n   on another event.\n\n(cherry picked from commit bc35bd39374d4bc88486f91993ea571605f5d196)",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "open",
                 "events": [
                     {
@@ -91526,7 +91526,7 @@
                 "cve_id": "CVE-2026-157384",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/amdkfd: fix use-after-free in create_process() error path\n\ncreate_process() publishes the process in kfd_processes_table before its\nlast failing call (alloc_notifier() must find it there), and its error path\nfrees it with a bare kfree(), ignoring the refcount.  find_process() takes\nits reference inside the sRCU critical section but callers use the process\nafter leaving it, so synchronize_srcu() misses them, and the error path\ncannot unref once either: it holds two (kref_init() and the one keeping\nfree_notifier() from starting kfd_process_wq_release()).\n\nRelease the process as soon as it is visible: take the lead thread\nreference right after lead_thread is assigned, run ida_init() before\nmmu_notifier_get(), so the release work is safe on a half-built object.\nThe published error paths unlink with hash_del_rcu(), synchronize_srcu()\nand drop both references, so the last one runs kfd_process_wq_release().\nBoth labels hold exactly two references, so nothing is freed early and no\npath falls into the unwind the unpublished labels keep, now with\nput_task_struct()).  Restore pqm_uninit() (kfd_process_queue_manager.c):\npqm_init()'s 128 byte queue slot bitmap leaked per failure.\n\n[Felix: dropped changes in kfd_debugfs.c, fixed by a previous patch]\n(cherry picked from commit b5528ff019b07caa7bd1f938a35391528b26dfdb)",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "open",
                 "events": [
                     {
@@ -91544,7 +91544,7 @@
                 "cve_id": "CVE-2026-157385",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/amdkfd: fix units when unmapping a PROT_NONE VMA from GPUs\n\nIn svm_range_validate_and_map(), start and end are byte addresses\nwhile prange->start and prange->last are page numbers. Mixing them\nmakes e >= s false in practice, so a VMA without VM_READ is never\nunmapped from the GPUs. The bounds also covered the whole request\ninstead of the current VMA.\n\nUse the page numbers of the current VMA, [addr, next).\n\n(cherry picked from commit f9886bfab9d623012c962598865a0a7273f3eb85)",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "open",
                 "events": [
                     {
@@ -91922,7 +91922,7 @@
                 "cve_id": "CVE-2026-157441",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nionic: limit TSO segments to the minimum Tx ring size\n\nionic uses one Tx descriptor per TSO segment, and a Tx ring holds at\nmost num_descs - 1 of them. The driver does not set tso_max_segs, so\nthe stack can hand it GSO skbs with more segments than the Tx ring\ncan hold. ionic_tx() then stops the queue waiting for descriptors\nthat can never become free, and the netdev watchdog fires repeatedly.\n\nThis was hit in production: guest TCP traffic with an MSS below 64\nproduced 64 KB GSO skbs on the default 1024-entry ring.\n\nRaise the minimum Tx ring size to IONIC_MIN_TX_DESC (128), for the\nhwstamp and kdump Tx rings as well, and set tso_max_segs to\nIONIC_MIN_TX_DESC - 1 so that every Tx ring can hold the largest TSO\nskb. Larger GSO skbs are segmented in software. 127 segments still\ncovers a 64 KB skb at the 536 byte default MSS.\n\nIONIC_MIN_TXRX_DESC now only applies to Rx, so rename it to\nIONIC_MIN_RX_DESC.\n\nTested on an AMD Pensando NIC with GSO frames of about 1500 segments,\ninjected through a tap with a virtio-net header and redirected to the\nionic netdev with tc mirred: without this patch the Tx queue stalls and\nthe watchdog fires, and with it they are sent.",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "open",
                 "events": [
                     {
@@ -92498,7 +92498,7 @@
                 "cve_id": "CVE-2026-157492",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\next4: don't free the tmp_inode tree after a partial migration swap\n\next4_ext_migrate() cleans up the temporary inode when\next4_ext_swap_inode_data() fails:\n\n\tretval = ext4_ext_swap_inode_data(handle, inode, tmp_inode);\n\tif (retval)\n\t\tfree_ext_block(handle, tmp_inode);\n\next4_ext_swap_inode_data() switches the inode to extents and copies the\ntree root into it before it frees the old indirect block map, so it can\nreturn an error after the swap has already happened.  The copied root\npoints at index blocks that tmp_inode allocated, and free_ext_block()\nwalks that same tree and frees them, leaving the migrated inode with a\ntree node that the block bitmap considers free.\n\nOnly free the tmp_inode tree when the inode has not been switched to\nextents, which is exactly the case where the swap did not happen.",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "open",
                 "events": [
                     {
@@ -93038,7 +93038,7 @@
                 "cve_id": "CVE-2026-157541",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nnet: stmmac: Clear DMA errors for multi-channel interrupts\n\nThe Multi-MSI interrupt handler doesn't clear the DMA error interrupts,\nand this leads to interrupt storms when one of these interrupts starts\nfiring :\n\n - The RBU (rx buff unav) which triggers under high traffic load\n\n   This triggers easily with iperf3 and small udp packets, and shows\n   when running the netpoll kselftest\n\n - The RPS (rx process stop) which triggers when we stop the DMA RX.\n\n   This one shows when restarting the RX logic without doing a down/up\n   cycle, like when attaching an XDP program. The XSK kselftests\n   triggers it.\n\nLet's make sure we clear these interrupts for multi-MSI cases, and call\nstmmac_global_err() upon fatal bus errors.\n\nFor that introduce an \"ERR\" DMA dir, as we don't want to touch the\nRI/TI bits when handling these interrupts.\n\nBoth of the above storms have been found on dwmac-motorcomm (YT6801),\nand are triggered by the xdp.py, xsk_reconfig.py, xdp_features.py,\nring_reconfig.py and netpoll_basic kernel selftests.\n\nThis seems to only affect dwmac4, there's no multi-msi mode on\ndwmac1000 (except on loongson which I couldn't test), and on\ndwxgmac these interrupts are masked as of today.",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "open",
                 "events": [
                     {
@@ -93200,7 +93200,7 @@
                 "cve_id": "CVE-2026-157561",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nipvs: do not create conns from packets with port 0\n\nWe should disallow normal connections with cport 0 to be\ncreated from packets by the scheduler (from clients) or\nby ip_vs_new_conn_out (from real servers) because later\nsuch traffic can not hit the connection due to the\nNO_CPORT requirement. As result, it can lead to duplicate\nconnection for every packet. Do the same for vport 0.",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "open",
                 "events": [
                     {
@@ -93218,7 +93218,7 @@
                 "cve_id": "CVE-2026-157562",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nbpf: Fix verifier model mismatch on __sk_buff.remote_port narrow read\n\nOn little endian, the ctx access conversion for __sk_buff.remote_port\nloads the 16-bit skc_dport and shifts it left by 16, producing a\n4-byte value of up to 0xffff0000.  It reports its width through\nbpf_target_off() as 2, the member size.\n\nA 2-byte read is a narrower load of this 4-byte ctx field, but the\nfixup pass only masks the result when the access size is smaller\nthan the reported width, so the masking is skipped.  The verifier\nmodels the register as [0, 0xffff] while the runtime value is\n[0, 0xffff0000].  Arithmetic the verifier folds to a constant can\ntherefore take any 16-bit port value at runtime, enabling\nout-of-bounds reads and writes relative to map values.\n\nReport the real produced width (4) so the fixup pass applies the\nusual RSH/AND masking to narrow reads.  Full 4-byte reads are\nunaffected.",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "open",
                 "events": [
                     {
@@ -93326,7 +93326,7 @@
                 "cve_id": "CVE-2026-157572",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nBluetooth: vhci: Serialize packet reception with device creation\n\nThe hci_dev passed to hci_recv_frame() must stay alive until the receive\noperation finishes. __vhci_create_device() stores data->hdev before\nhci_register_dev() and frees the device if registration fails.\nvhci_get_user() checks and uses that pointer without taking the\nopen_mutex held by the creator or a device reference.\n\nAn incoming packet write can overlap the delayed default-create work\nscheduled by vhci_open(). If registration fails before acquiring the\nregistration reference, the following order is possible:\n\n  Default-create work                Packet write\n  vhci_create_device()\n    mutex_lock(open_mutex)\n    data->hdev = hdev\n                                     vhci_get_user()\n                                       load data->hdev\n    hci_register_dev() fails\n    hci_free_dev(hdev)\n      bt_host_release(): kfree(hdev)\n    data->hdev = NULL\n    mutex_unlock(open_mutex)\n                                     hci_recv_frame(hdev, skb)\n                                       read hdev->flags\n\nThe packet retains the pointer before the final put and reads flags\nafter the allocation is freed. The HCI_UP/HCI_INIT test therefore\naccesses freed memory before it can reject the packet.\n\nHold open_mutex from the packet-side pointer check until\nhci_recv_frame() returns. Creation and its error cleanup already hold\nthis mutex, so the writer waits until they finish and cannot retain a\nfailed device allocation. Release the mutex on the missing-device error\npath too.\n\nKASAN report as below:\n\n    BUG: KASAN: use-after-free in hci_recv_frame+0x4e/0x7e0\n    Read of size 8 at addr ffff888107034138 by task python3/500\n\n    Call Trace:\n     <TASK>\n     dump_stack_lvl+0x93/0xd0\n     print_report+0xce/0x630\n     ? hci_recv_frame+0x4e/0x7e0\n     ? srso_alias_return_thunk+0x5/0xfbef5\n     ? __virt_addr_valid+0x20d/0x410\n     ? hci_recv_frame+0x4e/0x7e0\n     kasan_report+0xe0/0x110\n     ? hci_recv_frame+0x4e/0x7e0\n     kasan_check_range+0x105/0x1b0\n     hci_recv_frame+0x4e/0x7e0\n     vhci_write+0x35a/0x4c0\n     vfs_write+0x637/0x1010\n     ? __pfx_vhci_write+0x10/0x10\n     ? __might_fault+0xdd/0x190\n     ? __pfx_vfs_write+0x10/0x10\n     ? __pfx_hrtimer_wakeup+0x10/0x10\n     ? srso_alias_return_thunk+0x5/0xfbef5\n     ? srso_alias_return_thunk+0x5/0xfbef5\n     ? common_nsleep_timens+0xa8/0x160\n     ksys_write+0x111/0x200\n     ? __pfx_ksys_write+0x10/0x10\n     ? srso_alias_return_thunk+0x5/0xfbef5\n     ? restore_fpregs_from_fpstate+0x55/0x100\n     do_syscall_64+0x115/0x6a0\n     entry_SYSCALL_64_after_hwframe+0x77/0x7f\n    The buggy address belongs to the physical page:\n        page: refcount:0 mapcount:0 mapping:0000000000000000\n    index:0xffff888107036a40 pfn:0x107034\n    flags: 0x200000000000000(node=0|zone=2)\n        raw: 0200000000000000 ffffea00041c0308 ffff8881887bf180\n    0000000000000000\n        raw: ffff888107036a40 0000000000000000 00000000ffffffff\n    0000000000000000\n    page dumped because: kasan: bad access detected\n\n    Memory state around the buggy address:\n     ffff888107034000: ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff\n     ffff888107034080: ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff\n    >ffff888107034100: ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff\n                                            ^\n     ffff888107034180: ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff\n     ffff888107034200: ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff\n    ==================================================================",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "open",
                 "events": [
                     {
