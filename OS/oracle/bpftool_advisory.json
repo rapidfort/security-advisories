@@ -89870,7 +89870,7 @@
                 "cve_id": "CVE-2026-146294",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nperf/core: Fix UAF from remove_on_exec with perf_event_open()\n\nperf_event_open() installs the event into the target context and then\ndrops the target's exec_update_lock before linking event->owner_entry\ninto current->perf_event_list. This leaves a window in which the\ntarget can exec() while the event is live in its context but not yet\non the owner's list.\n\nIf the event has attr.remove_on_exec set, perf_event_remove_on_exec()\ndetaches it in that window through perf_remove_from_owner(), which\ndoes list_del_init(&event->owner_entry) on the not-yet-linked entry\nand clears event->owner. perf_event_open() then continues and adds\nthe now ownerless event to current->perf_event_list:\n\n  CPU 0: perf_event_open()          CPU 1: target task exec()\n  ------------------------          -------------------------\n  perf_install_in_context(event)\n  event->owner = current\n  up_read(exec_update_lock)\n                                    down_write(exec_update_lock)\n                                    perf_event_remove_on_exec()\n                                      perf_remove_from_owner(event)\n                                        list_del_init(&event->owner_entry)\n                                        event->owner = NULL\n                                    up_write(exec_update_lock)\n  list_add_tail(&event->owner_entry,\n                &current->perf_event_list)\n\nWhen the event fd is closed, perf_release() sees event->owner == NULL,\nskips unlinking owner_entry and frees the event, leaving a dangling\nentry on the opener's perf_event_list. The next walk of that list,\ne.g. perf_event_exit_task() or PR_TASK_PERF_EVENTS_{EN,DIS}ABLE,\nis a use-after-free.\n\nFix this by linking the event into current->perf_event_list before\nreleasing exec_update_lock, so exec() cannot observe the event until\nit is fully published. Lock order is exec_update_lock ->\nperf_event_mutex, the same as perf_event_exit_task() called from\nexec, so no new dependency is introduced.",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "open",
                 "events": [
                     {
@@ -89888,7 +89888,7 @@
                 "cve_id": "CVE-2026-146295",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nperf/core: Fix perf_sample_data reuse across software events\n\ndo_perf_sw_event() passes one on-stack struct perf_sample_data to every\nmatching event. perf_prepare_sample() fills in the fields an event\nsamples, marks them in data->sample_flags and skips fields that are\nalready marked, and those marks survive from one event to the next.\n\nSo a sampling event later in the list emits the sample ID, timestamp,\npid/tid and callchain prepared for an earlier one. Its record size is\ncomputed from the earlier event's dynamic fields as well and can come\nout smaller than what is written, in which case the kernel writes past\nits ring-buffer reservation over the records that follow.\n\nTwo \"perf record -e page-faults,context-switches -c 1 -a\" sessions\nrunning at the same time hit this: the one started first gets the\nother's sample IDs and fails with \"Bad address\".\n\nCommit:\n\n   1d1bfe30dad5 (\"perf/core: Fix perf_sample_data not properly initialized for different swevents in perf_tp_event()\")\n\nfixed the same problem for tracepoints. Do the same here: initialize\nthe struct for each matching event. While at it, drop the unused 'data'\nargument of perf_swevent_match().",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "open",
                 "events": [
                     {
@@ -93668,7 +93668,7 @@
                 "cve_id": "CVE-2026-157597",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nRDMA/irdma: Do not allow rereg_mr to revive defunct MRs\n\nAn MR can become \"defunct\" if a previous rereg_mr happened\nto fail in between deregistering the old MR in HW and\nreregistering it (e.g., due to ib_umem_get_va() failing\nin the IB_MR_REREG_TRANS case).\n\nIn this case, the MR is left in a state where the umem may\nhave already been released.\n\nIf rereg_mr then runs again, but without IB_MR_REREG_TRANS,\nit will end up reregistering the MR with stale translation\ninfo.\n\nFix this by rejecting any attempt to reregister an MR that\nhas previously failed during rereg_mr after the point where\nthe MR has been deregistered in HW.",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "open",
                 "events": [
                     {
@@ -94316,7 +94316,7 @@
                 "cve_id": "CVE-2026-157650",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\naf_packet: prepare the virtio header before reserving an RX frame\n\ntpacket_rcv() calls virtio_net_hdr_from_skb() after reserving a ring\nframe with packet_current_rx_frame(). On TPACKET_V3,\n__packet_lookup_frame_in_block() -> prb_fill_curr_block() has already\nincremented BLOCK_NUM_PKTS(pbd), advanced BLOCK_LEN(pbd) and\npkc->nxt_offset, updated pkc->prev, written ppd->tp_next_offset, and\nexecuted prb_run_all_ft_ops() (setting tp_status, VLAN fields, and\ntp_rxhash). If virtio_net_hdr_from_skb() then fails (for example, on an\nunsupported GSO type such as SKB_GSO_UDP), tpacket_rcv() only calls\nprb_clear_blk_fill_status() to release blk_fill_in_prog_lock and jumps\nto drop_n_account.\n\nNone of that TPACKET_V3 block state is reverted. When the block later\nretires, BLOCK_NUM_PKTS(pbd) still includes the dropped frame and exposes\nan incomplete record with unpopulated (zero or stale) tp_len,\ntp_snaplen, tp_mac, timestamps, and payload to userspace. Worse, if the\nfailing packet was the last frame in the block, prb_close_block() uses\npkc->prev to zero tp_next_offset and populates h1->ts_last_pkt from that\nincomplete header's unpopulated or stale timestamps.\n\nFound by code inspection while working on TPACKET_V3 block retirement.\n\nMove virtio_net_hdr_from_skb() before spin_lock(&sk->sk_receive_queue.lock)\ninto a stack virtio_net_hdr (after the snaplen < 0 clamps that clear\nvnet_hdr_sz), and jump to a new drop_n_account_unlocked label right\nafter spin_unlock(&sk->sk_receive_queue.lock) on error. This preserves\ntp_drops accounting, sk_data_ready(), copy_skb cleanup, drop reason, and\nskb_head/skb_len restoration without reserving a frame or dirtying ring\nmemory. Copy the prepared header into the reserved frame with memcpy()\nafter packet_current_rx_frame() and rx_owner_map checks succeed, keeping\nvirtio_net_hdr_from_skb() outside the receive queue lock.\n\nThe unpopulated TPACKET_V3 frame and ts_last_pkt corruption were\nreproduced on an unmodified kernel (without kernel instrumentation) in\nARM64 QEMU (with KASAN and lockdep) by injecting a VIRTIO_NET_HDR_GSO_UDP\npacket via IFF_TAP | IFF_VNET_HDR, and confirmed resolved after applying\nthis fix across TPACKET_V3 (failing-only and mixed blocks,\nPACKET_VNET_HDR and PACKET_VNET_HDR_SZ), TPACKET_V2 (normal and\ntruncated copy_skb paths, unshared and shared skb), plus psock_tpacket\nand psock_fanout selftests.",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "open",
                 "events": [
                     {
@@ -94874,7 +94874,7 @@
                 "cve_id": "CVE-2026-157692",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nio_uring/rsrc: don't coalesce folios that don't fit in a bvec\n\nCommit b24e8943f90105a06677ab3c187ee8f93a4f2183 upstream.\n\nWhen a registered buffer is backed by huge pages, the pages of each\nfolio are coalesced into a single bvec, with the offset into the first\nfolio and the length of each folio stored in bv_offset and bv_len. Both\nare unsigned int, while the import side works with the full 64-bit\nfolio_shift.\n\nFor a buffer that starts 4G or more into such a folio, bv_offset is\ntruncated and fixed buffer IO goes to the wrong place in the folio.\n\nSince the 1G cap on registered buffers was lifted, bv_len can be\ntruncated as well. A buffer that covers a whole 16G folio ends up with\na bv_len of 0, and io_import_fixed() then does:\n\n\tif (offset >= bvec->bv_len) {\n\t\t...\n\t\tseg_skip = 1 + (offset >> imu->folio_shift);\n\t\tbvec += seg_skip;\n\nfor any offset, which isn't when the buffer is a single folio. A folio\nof that size can't be described by a single bvec, so don't coalesce\nthose and leave them as one bvec per page.",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "open",
                 "events": [
                     {
@@ -94946,7 +94946,7 @@
                 "cve_id": "CVE-2026-157696",
                 "title": "In the Linux kernel, the following vulnerability has been resolve ...",
                 "description": "In the Linux kernel, the following vulnerability has been resolved:\n\nmm/mremap: use pudp_huge_get_and_clear() when moving huge PUDs\n\nmove_huge_pud() reads the old PUD and clears it in separate operations.\nHardware accessed or dirty updates between those operations can be lost\nwhen the saved entry is installed at the new address.\n\nThe raw pud_clear() also bypasses page_table_check_pud_clear(), while\nset_pud_at() accounts for the destination mapping. This leaves the\nchecker counts unbalanced for mappings tracked by page table checking.\n\nTo fix it, simply use pudp_huge_get_and_clear().",
-                "severity": "HIGH",
+                "severity": "MEDIUM",
                 "status": "open",
                 "events": [
                     {
